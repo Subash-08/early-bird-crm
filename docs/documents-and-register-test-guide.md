@@ -38,3 +38,9 @@ The new booking lookup index is included in the existing database setup command.
 3. Accept a quotation, open it from Overview and create the booking. Check that the accepted quotation leaves the queue and the booking appears once. Open the booking from both Overview and the customer page. Open an unread alert and confirm it goes to the correct page and marks the alert as read.
 
 **Tasks** is the cross-booking work queue. The calendar is a secondary view based on the tasks loaded by the current filters and page. Use the task list to review overdue or upcoming assignments.
+
+## Enquiries Excel download
+
+- In Enquiries, use the page search, Status, Source, lead, and Last updated date filters. Today, Last 7 days and Last 30 days fill the editable India-time date range.
+- Download Excel includes every matching enquiry across all pages. Each row has exactly S.No., Enquiry date, Customer name, Contact number, Adults, Children, Travel dates, Destination, Source, Assigned to, Status, Next follow-up (IST), and Remarks. Remarks combines enquiry notes and next action. Children preserves the saved count/ages text; enquiry date is the creation date in India time. Date filters continue to use last updated. The lead filter is Owner-only. Sales exports their authorized enquiries.
+- Test with more matching enquiries than the page size, combined filters, a customer-name search, an empty result, and dates around midnight India time. Compare the file row count to the list total. Check phone numbers remain text. Operations and unrelated Sales must not receive enquiry data. PAN, passport numbers, billing and prices are excluded. The staff export includes enquiry notes in Remarks.

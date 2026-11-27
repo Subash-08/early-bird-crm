@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { ArrowLeft, CheckCircle2, CircleDollarSign, Download, RefreshCw, ShieldCheck, Wallet, X } from "lucide-react";
 import { currencySchema, effectiveEntries, entryKinds } from "@/lib/settlement-domain";
 
@@ -29,14 +30,14 @@ async function fileData(file: File | undefined) {
   return { evidenceBase64: base64, evidenceName: file.name, evidenceType: file.type };
 }
 
-export function Settlements({ s, q, reload, fail }: { s: Row; q: string; reload: () => Promise<void>; fail: (message: string) => void }) {
-  const [selectedId, setSelectedId] = useState(""), [data, setData] = useState<Row | null>(null), [busy, setBusy] = useState(false), [loading, setLoading] = useState(false), [notice, setNotice] = useState("");
-  const [tab, setTab] = useState("Booking changes"), [form, setForm] = useState<"money" | "change" | "">("");
+export function Settlements({ s, q, reload, fail, bookingId = "" }: { s: Row; bookingId?: string; q: string; reload: () => Promise<void>; fail: (message: string) => void }) {
+  const [selectedId, setSelectedId] = useState(bookingId), [data, setData] = useState<Row | null>(null), [busy, setBusy] = useState(false), [loading, setLoading] = useState(false), [notice, setNotice] = useState("");
+  const [tab, setTab] = useState(() => bookingId && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "refunds" ? "Refunds" : "Booking changes"), [form, setForm] = useState<"money" | "change" | "">("");
   const [reason, setReason] = useState("");
   const load = useCallback(async () => {
     if (!selectedId) return;
     setLoading(true);
-    try { const r = await fetch(`/api/settlements/${selectedId}`, { cache: "no-store" }); const j = await r.json(); if (!r.ok) throw new Error(j.error); setData(j); }
+    try { const r = await fetch(`/api/settlements/${encodeURIComponent(selectedId)}`, { cache: "no-store" }); const j = await r.json(); if (!r.ok) throw new Error(j.error); setData(j); }
     catch (e) { setData(null); fail((e as Error).message); } finally { setLoading(false); }
   }, [selectedId, fail]);
   useEffect(() => { void load(); }, [load]);
@@ -54,14 +55,15 @@ export function Settlements({ s, q, reload, fail }: { s: Row; q: string; reload:
   </section>;
   const b = data?.booking, t = data?.totals;
   return <section>
-    <button className="button secondary" onClick={() => { setSelectedId(""); setForm(""); }}><ArrowLeft size={16}/> All bookings</button>
+    {bookingId ? <Link className="button secondary" href={`/bookings/${encodeURIComponent(bookingId)}`}><ArrowLeft size={16}/> Back to booking</Link>
+      : <button className="button secondary" onClick={() => { setSelectedId(""); setForm(""); }}><ArrowLeft size={16}/> All bookings</button>}
     {loading && <p role="status">Refreshing settlement…</p>}
     {!data || !b ? <button className="button secondary" onClick={load}>Retry loading</button> : <>
       <div className="section-title"><div><p className="eyebrow">{b.bookingNumber}</p><h2>{b.destination || "Booking changes"}</h2><p>{b.status}</p></div><button className="button secondary" onClick={load} disabled={busy || loading}><RefreshCw size={16}/> Refresh</button></div>
       {notice && <p className="settlement-notice" role="status"><CheckCircle2 size={18}/>{notice}</p>}
       {b.paymentTracking !== false && <>
         {tab !== "Booking changes" && <div className="settlement-metrics">{[["Customer paid", t.receivedMinor], ["Still to collect", t.outstandingMinor], ["Refund still to pay", t.refundPendingMinor], ["Customer credit", t.customerCreditMinor]].map(([label, value]) => <article className="panel" key={String(label)}><small>{label}</small><strong>{money(Number(value), b.currency)}</strong></article>)}</div>}
-        <nav className="settlement-tabs" aria-label="Booking sections">{["Booking changes", "Overview", "Transactions"].map(name => <button key={name} className={tab === name ? "button primary" : "button secondary"} onClick={() => { setTab(name); setForm(""); }}>{name === "Overview" ? "Legacy balances" : name === "Transactions" ? "Legacy transactions" : name}</button>)}</nav>
+        <nav className="settlement-tabs" aria-label="Booking sections">{["Booking changes", "Refunds", "Overview", "Transactions"].map(name => <button key={name} className={tab === name ? "button primary" : "button secondary"} onClick={() => { setTab(name); setForm(""); }}>{name === "Overview" ? "Legacy balances" : name === "Transactions" ? "Legacy transactions" : name}</button>)}</nav>
       </>}
       {!canSubmit && <p className="settlement-help"><ShieldCheck size={18}/> With one Owner, Sales submits a booking change and the Owner reviews it.</p>}
       {tab === "Overview" && <>
@@ -70,6 +72,24 @@ export function Settlements({ s, q, reload, fail }: { s: Row; q: string; reload:
         </div>
         <div className="panel settlement-section"><h3>Supplier, refund and expense balances</h3><p>Amounts below keep their original currency. Different currencies are never added together.</p>{t.obligations.length ? t.obligations.map((r: Row) => <div className="settlement-row" key={r._id}><div><strong>{r.kind}</strong><p>{r.reference}</p><small>{r.dueAt ? `Due ${new Date(r.dueAt).toLocaleDateString()}` : "No due date"}{r.dueAt && r.dueAt < new Date().toISOString() && r.remainingMinor > 0 ? " · Overdue" : ""}</small></div><span>{money(r.remainingMinor, r.currency)} remaining</span></div>) : <p>No approved balances yet.</p>}</div>
         {owner && <div className="panel settlement-section"><h3>{b.financialClosed ? "Final result" : "Estimated result — settlement still open"}</h3><p>Estimated margin: {money(t.estimatedMarginMinor, b.currency)}</p><p>Recorded net cost: {money(t.actualCostMinor, b.currency)}</p><p>Rate / settlement difference: {money(t.exchangeDifferenceMinor, b.currency)}</p>{b.financialClosed && <strong>Final profit: {money(t.finalProfitMinor, b.currency)}</strong>}<p className="muted">Accepted supplier recovery credits reduce cost but are not cash receipts. Credits remain traceable in Transactions.</p></div>}
+      </>}
+      {tab === "Refunds" && <>
+        <div className="panel settlement-section">
+          <h3>Customer refunds</h3>
+          <p>Approve the refund against the customer’s credit, then record the amount after it is actually paid.</p>
+          <p>Credit available to approve: <strong>{money(t.refundableMinor, b.currency)}</strong> · Approved and unpaid: <strong>{money(t.refundPendingMinor, b.currency)}</strong> · Refunded: <strong>{money(t.refundPaidMinor, b.currency)}</strong></p>
+          {!b.financialClosed && canSubmit && <button className="button primary" onClick={() => setForm("money")}>Record a refund request</button>}
+          {form === "money" && <MoneyForm key={b._id} b={b} s={s} entries={data.entries} busy={busy} run={run} fail={fail} close={() => setForm("")} refundOnly defaultRefund={t.refundableMinor > 0 ? "Refund approved" : "Refund paid"} />}
+        </div>
+        {data.entries.filter((entry: Row) => entry.kind === "Refund approved" || entry.kind === "Refund paid").map((entry: Row) => (
+          <article className="panel settlement-section" key={entry._id}>
+            <h3>{entry.kind} · {money(entry.amountMinor, entry.currency)}</h3>
+            <p>{entry.reference} · {entry.status}</p>
+            <p>{entry.reason}</p>
+            {owner && entry.status === "Pending review" && entry.submittedById !== s.actor.id &&
+              <Review busy={busy} approve="Approve & record" submit={(yes, reason) => run("settlement-decide", { id: entry._id, version: entry.version, decision: yes ? "Posted" : "Rejected", reason })}/>}
+          </article>
+        ))}
       </>}
       {tab === "Transactions" && <>
         {!b.financialClosed && canSubmit && <button className="button primary" onClick={() => setForm("money")}><CircleDollarSign size={16}/> Record a financial entry</button>}
@@ -95,21 +115,21 @@ function Review({ busy, approve, reject = "Reject", placeholder = "Reason for th
   const [reason, setReason] = useState("");
   return <div className="settlement-actions"><Field label={placeholder}><input value={reason} onChange={e => setReason(e.target.value)}/></Field><button className="button secondary" disabled={busy || reason.trim().length < 3} onClick={() => submit(false, reason)}>{reject}</button><button className="button primary" disabled={busy || reason.trim().length < 3} onClick={() => submit(true, reason)}>{approve}</button></div>;
 }
-function MoneyForm({ b, s, entries, busy, run, close, fail }: { b: Row; s: Row; entries: Row[]; busy: boolean; run: (action: string, data: Row) => Promise<boolean>; close: () => void; fail: (message: string) => void }) {
-  const [p, setP] = useState<Row>({ bookingId: b._id, commandId: crypto.randomUUID(), kind: "Supplier bill", amount: "", currency: b.currency, targetId: "", arrangementId: "", expenseRequestId: "", reference: "", reason: "", occurredAt: localNow(), dueAt: "", method: "Bank transfer", rate: "1", rateSource: "", rateDate: "" });
+function MoneyForm({ b, s, entries, busy, run, close, fail, refundOnly = false, defaultRefund = "Refund approved" }: { b: Row; s: Row; entries: Row[]; busy: boolean; run: (action: string, data: Row) => Promise<boolean>; close: () => void; fail: (message: string) => void; refundOnly?: boolean; defaultRefund?: "Refund approved" | "Refund paid" }) {
+  const [p, setP] = useState<Row>({ bookingId: b._id, commandId: crypto.randomUUID(), kind: refundOnly ? defaultRefund : "Supplier bill", amount: "", currency: b.currency, targetId: "", arrangementId: "", expenseRequestId: "", reference: "", reason: "", occurredAt: localNow(), dueAt: "", method: "Bank transfer", rate: "1", rateSource: "", rateDate: "" });
   const [file, setFile] = useState<File>();
   const change = (key: string, value: any) => setP(v => ({ ...v, [key]: value }));
   const live = effectiveEntries(entries), targets = live.filter(e => p.kind === "Reversal" || e.kind === parents[p.kind]);
   const expenses = s.operationsRequests.filter((e: Row) => e.bookingId === b._id && e.type === "Expense" && e.status === "Approved");
   return <form className="panel settlement-section" onSubmit={async event => { event.preventDefault(); try { await run("settlement-submit", { ...p, occurredAt: iso(p.occurredAt), dueAt: iso(p.dueAt), ...await fileData(file) }); } catch (e) { fail((e as Error).message); } }}>
     <div className="section-title"><h3>Record a financial entry</h3><button type="button" className="icon-button" aria-label="Close form" onClick={close}><X/></button></div>
-    <Field label="What would you like to record?"><select value={p.kind} onChange={e => setP(v => ({ ...v, kind: e.target.value, targetId: "", arrangementId: "", expenseRequestId: "", amount: "" }))}>{entryKinds.map(k => <option key={k}>{k}</option>)}</select></Field><p className="settlement-help">{help[p.kind]}</p>
+    <Field label="What would you like to record?"><select value={p.kind} onChange={e => setP(v => ({ ...v, kind: e.target.value, targetId: "", arrangementId: "", expenseRequestId: "", amount: "" }))}>{entryKinds.filter(k => !refundOnly || k === "Refund approved" || k === "Refund paid").map(k => <option key={k}>{k}</option>)}</select></Field><p className="settlement-help">{help[p.kind]}</p>
     <div className="settlement-form-grid">
       {(parents[p.kind] || p.kind === "Reversal") && <Field label="Original approved entry"><select required value={p.targetId} onChange={event => { const target = targets.find(e => e._id === event.target.value); setP(v => ({ ...v, targetId: event.target.value, currency: target?.currency || b.currency, rate: target?.rate || "1", rateDate: target?.rateDate || "", rateSource: target?.rateSource || "", ...(p.kind === "Reversal" ? { amount: String((target?.amountMinor || 0) / 100) } : {}) })); }}><option value="">Choose an entry</option>{targets.map(e => <option value={e._id} key={e._id}>{e.kind}: {e.reference} · {money(e.amountMinor, e.currency)}</option>)}</select></Field>}
       {["Supplier bill", "Recovery expected"].includes(p.kind) && <Field label="Supplier service"><select required value={p.arrangementId} onChange={e => change("arrangementId", e.target.value)}><option value="">Choose a service</option>{s.arrangements.filter((a: Row) => a.bookingId === b._id && a.responsibility === "Agency arranged" && a.supplierId).map((a: Row) => <option key={a._id} value={a._id}>{a.title || a.type || a.serviceType} · {a.currency}</option>)}</select></Field>}
       {p.kind === "Expense" && <Field label="Approved driver expense"><select required value={p.expenseRequestId} onChange={event => { const e = expenses.find((x: Row) => x._id === event.target.value); setP(v => ({ ...v, expenseRequestId: event.target.value, amount: String((e?.amountMinor || 0) / 100), currency: e?.currency || b.currency })); }}><option value="">Choose an expense</option>{expenses.map((e: Row) => <option key={e._id} value={e._id}>{e.description} · {money(e.amountMinor, e.currency)}</option>)}</select></Field>}
       <Field label="Amount"><input required inputMode="decimal" value={p.amount} onChange={e => change("amount", e.target.value)} placeholder="0.00"/></Field>
-      <Field label="Currency"><select value={p.currency} onChange={e => change("currency", e.target.value)}>{currencySchema.options.map(c => <option key={c}>{c}</option>)}</select></Field>
+      <Field label="Currency"><select disabled={refundOnly} value={p.currency} onChange={e => change("currency", e.target.value)}>{currencySchema.options.map(c => <option key={c}>{c}</option>)}</select></Field>
       <Field label="Invoice / transaction / credit reference"><input required value={p.reference} onChange={e => change("reference", e.target.value)}/></Field>
       <Field label="Recorded transaction date"><input required type="datetime-local" value={p.occurredAt} onChange={e => change("occurredAt", e.target.value)}/></Field>
       <Field label="Follow-up due date (optional)"><input type="datetime-local" value={p.dueAt} onChange={e => change("dueAt", e.target.value)}/></Field>
@@ -124,12 +144,18 @@ function ChangeForm({ b, s, busy, run, close }: { b: Row; s: Row; busy: boolean;
   const [p, setP] = useState<Row>({ bookingId: b._id, commandId: crypto.randomUUID(), kind: "Amendment", reason: "", description: "", newTotal: String(b.totalMinor / 100), effectiveDate: localNow().slice(0,10), arrangementIds: [], segmentIds: [], travellerIds: [], serviceUsage: "", supplierImpact: "", newStart: "", newEnd: "" });
   const change = (key: string, value: any) => setP(v => ({ ...v, [key]: value }));
   return <form className="panel settlement-section" onSubmit={e => { e.preventDefault(); void run("change-submit", p); }}><div className="section-title"><h3>Request a booking change</h3><button type="button" className="icon-button" aria-label="Close form" onClick={close}><X/></button></div><p>Owner approval comes first, then customer confirmation. The original quotation and invoice stay in history.</p><div className="settlement-form-grid">
-    <Field label="Change type"><select value={p.kind} onChange={e => change("kind", e.target.value)}>{["Amendment", "Partial cancellation", "Full cancellation"].map(k => <option key={k}>{k}</option>)}</select></Field>
-    <Field label={`Revised customer total (${b.currency}), after deductions`}><input required inputMode="decimal" value={p.newTotal} onChange={e => change("newTotal", e.target.value)}/></Field>
+    <Field label="Change type"><select value={p.kind} onChange={e => { const kind = e.target.value; setP(prev => ({ ...prev, kind, newTotal: kind === "Full cancellation" ? "0" : String(b.totalMinor / 100), arrangementIds: [], segmentIds: [], travellerIds: [], newStart: "", newEnd: "" })); }}>{["Amendment", "Partial cancellation", "Full cancellation"].map(k => <option key={k}>{k}</option>)}</select></Field>
+    <Field label={p.kind === "Full cancellation" ? `Total cancellation fee (${b.currency})` : `Revised booking total (${b.currency})`}><input required inputMode="decimal" value={p.newTotal} onChange={e => change("newTotal", e.target.value)}/></Field>
     <Field label="Effective date"><input required type="date" value={p.effectiveDate} onChange={e => change("effectiveDate", e.target.value)}/></Field>
     {p.kind === "Amendment" && <><Field label="New start date (optional)"><input type="date" value={p.newStart} onChange={e => change("newStart", e.target.value)}/></Field><Field label="New end date (optional)"><input type="date" value={p.newEnd} onChange={e => change("newEnd", e.target.value)}/></Field></>}
   </div>
-  {[["arrangementIds", "Affected supplier services", s.arrangements.filter((r: Row) => r.bookingId === b._id).map((r: Row) => ({ id: r._id, label: r.title || r.type || r.serviceType }))], ["segmentIds", "Affected trip legs", s.tripSegments.filter((r: Row) => r.bookingId === b._id).map((r: Row) => ({ id: r._id, label: r.title || `${r.from} to ${r.to}` }))], ["travellerIds", "Affected travellers", (b.travellers || []).filter((r: Row) => !r.cancelled).map((r: Row) => ({ id: r.id, label: r.name }))]].map(([key, label, rows]) => <fieldset key={String(key)} className="settlement-checks"><legend>{String(label)}</legend>{(rows as Row[]).length ? (rows as Row[]).map(r => <label key={r.id}><input type="checkbox" checked={p[String(key)].includes(r.id)} onChange={e => change(String(key), e.target.checked ? [...p[String(key)], r.id] : p[String(key)].filter((id: string) => id !== r.id))}/>{r.label}</label>) : <small>No items recorded.</small>}</fieldset>)}
+  {b.paymentTracking !== false && /^\d{1,9}(\.\d{1,2})?$/.test(p.newTotal) && (() => {
+    const netReceived = Number(b.verifiedPaidMinor || 0) - Number(b.refundedMinor || 0);
+    const difference = Math.round(Number(p.newTotal) * 100) - netReceived;
+    return <p className="settlement-help">{difference < 0 ? `Estimated customer credit: ${money(-difference, b.currency)}. Record any refund separately.` :
+      difference > 0 ? `Estimated balance due: ${money(difference, b.currency)}.` : "No balance due based on verified payments."}</p>;
+  })()}
+  {p.kind !== "Full cancellation" && [["arrangementIds", "Affected supplier services", s.arrangements.filter((r: Row) => r.bookingId === b._id).map((r: Row) => ({ id: r._id, label: r.title || r.type || r.serviceType }))], ["segmentIds", "Affected trip legs", s.tripSegments.filter((r: Row) => r.bookingId === b._id).map((r: Row) => ({ id: r._id, label: r.title || `${r.from} to ${r.to}` }))], ["travellerIds", "Affected travellers", (b.travellers || []).filter((r: Row) => !r.cancelled).map((r: Row) => ({ id: r.id, label: r.name }))]].map(([key, label, rows]) => <fieldset key={String(key)} className="settlement-checks"><legend>{String(label)}</legend>{(rows as Row[]).length ? (rows as Row[]).map(r => <label key={r.id}><input type="checkbox" checked={p[String(key)].includes(r.id)} onChange={e => change(String(key), e.target.checked ? [...p[String(key)], r.id] : p[String(key)].filter((id: string) => id !== r.id))}/>{r.label}</label>) : <small>No items recorded.</small>}</fieldset>)}
   {[ ["description", "What changes? (customer-facing)"], ["reason", "Why is this change needed?"], ["serviceUsage", "Services already used and customer deductions"], ["supplierImpact", "Supplier penalties / recovery expected / confirmation needed"] ].map(([key, label]) => <Field key={key} label={label}><textarea required minLength={3} value={p[key]} onChange={e => change(key, e.target.value)}/></Field>)}
   <button className="button primary" disabled={busy}>{busy ? "Saving…" : "Send change to Owner"}</button></form>;
 }

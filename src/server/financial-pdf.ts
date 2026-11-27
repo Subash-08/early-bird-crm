@@ -151,12 +151,15 @@ async function dataImage(doc: PDFDocument, value: string) {
   return value.startsWith("data:image/png") ? doc.embedPng(bytes) : doc.embedJpg(bytes);
 }
 
-export async function embedBusinessLogo(doc: PDFDocument, configured = "") {
+export async function embedBusinessLogo(doc: PDFDocument, configured = "", fallback = "earlybird-vacations-logo.png") {
   if (configured) {
-    try { return await dataImage(doc, configured); }
+    try {
+      const logo = await dataImage(doc, configured);
+      if (logo) return logo;
+    }
     catch { /* Use the bundled agency logo when the configured file cannot be read. */ }
   }
-  return doc.embedPng(await readFile(path.join(process.cwd(), "public", "earlybird-vacations-logo.png")));
+  return doc.embedPng(await readFile(path.join(process.cwd(), "public", fallback)));
 }
 
 export function invoicePrintSnapshot(snapshot: any, agreement: any, copies?: string[]) {
@@ -275,7 +278,7 @@ async function buildRuledFinancialPdf(snapshot: any) {
           cell(template.showHsn ? line.hsnCode : "", grid[1], grid[2], top, 8.2, "center");
           cell(template.showQuantity ? (line.quantityNumber ?? line.quantity) : "", grid[3], grid[4], top, 8.4, "right");
           cell(template.showUnitPrice ? moneyPlain(line.unitPriceMinor) : "", grid[4], grid[5], top, 7.6, "right");
-          cell(template.showGstRate ? `${line.gstRate}` : "", grid[5], grid[6], top, 8.2, "center");
+          cell(template.showGstRate && snapshot.taxMode !== "No GST" && line.gstRate > 0 ? `${line.gstRate}%` : "", grid[5], grid[6], top, 8.2, "center");
           cell(moneyPlain(line.taxableMinor), grid[6], grid[7], top, 8.1, "right");
         }
       });
@@ -293,13 +296,15 @@ async function buildRuledFinancialPdf(snapshot: any) {
         for (const top of [608, 644, 663, 682, 701]) horizontal(top, split, right);
         vertical(taxSplit, 591, 719);
         const totals = snapshot.totals || {};
+        const rates = [...new Set(allLines.filter((line: any) => line.kind !== "Note" && line.gstRate > 0).map((line: any) => Number(line.gstRate)))];
+        const rateLabel = (part: number) => rates.length === 1 ? ` @ ${Number(rates[0]) / part}%` : "";
         const taxableRows = [
           ["GROSS TAXABLE VALUE", totals.taxableMinor],
-          ["CGST", template.showTaxBreakdown ? totals.cgstMinor : undefined],
-          ["SGST", template.showTaxBreakdown ? totals.sgstMinor : undefined],
-          ["IGST", template.showTaxBreakdown ? totals.igstMinor : undefined],
-          ["TOTAL GST", template.showTaxBreakdown ? totals.totalGstMinor : undefined],
-          ["TOTAL TCS", template.showTcs ? totals.tcsMinor : undefined],
+          ["CGST" + rateLabel(2), template.showTaxBreakdown && totals.cgstMinor > 0 ? totals.cgstMinor : undefined],
+          ["SGST" + rateLabel(2), template.showTaxBreakdown && totals.sgstMinor > 0 ? totals.sgstMinor : undefined],
+          ["IGST" + rateLabel(1), template.showTaxBreakdown && totals.igstMinor > 0 ? totals.igstMinor : undefined],
+          ["TOTAL GST", template.showTaxBreakdown && totals.totalGstMinor > 0 ? totals.totalGstMinor : undefined],
+          ["TOTAL TCS" + (snapshot.tcsRate > 0 ? ` @ ${snapshot.tcsRate}%` : ""), template.showTcs && totals.tcsMinor > 0 ? totals.tcsMinor : undefined],
           ["GRAND TOTAL", totals.grandTotalMinor],
         ] as const;
         taxableRows.forEach(([label, value], index) => {

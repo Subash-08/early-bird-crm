@@ -1,16 +1,17 @@
 "use client";
 
+import Link from "next/link";
+import { InvoiceDocumentEditor } from "./invoice-document-editor";
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   Banknote,
   BedDouble,
   Check,
   ClipboardCheck,
   Download,
-  Copy,
-  Calculator,
   FileCheck2,
   FileText,
   Plus,
@@ -21,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { calculateInvoice } from "@/lib/invoice-domain";
+import { indiaInput, indiaIso, shortIndiaTime } from "@/lib/workspace-time";
 
 type Row = Record<string, any> & { _id: string; version: number };
 const api = async (action: string, data: any = {}) => {
@@ -37,9 +39,6 @@ const money = (minor = 0, currency = "INR") =>
   new Intl.NumberFormat("en-IN", { style: "currency", currency }).format(
     Number(minor) / 100,
   );
-const local = (value = "") =>
-  value ? new Date(value).toISOString().slice(0, 16) : "";
-const iso = (value = "") => (value ? new Date(value).toISOString() : "");
 
 export function Bookings({
   s,
@@ -86,6 +85,13 @@ export function Bookings({
     } finally {
       setBusy(false);
     }
+  }
+  if (recordId) {
+    if (!selected) return <section className="panel booking-empty"><ClipboardCheck /><b>Booking unavailable</b>
+      <p>Check the booking link or ask the Owner for access.</p><Link className="button secondary" href="/bookings">Back to bookings</Link>
+    </section>;
+    return <BookingDetail key={selected._id} s={s} booking={selected} busy={busy}
+      close={back} run={run} standalone />;
   }
   return (
     <>
@@ -185,11 +191,11 @@ export function Bookings({
       </section>
       {selected && (
         <BookingDetail
-          key={`${selected._id}:${selected.version}`}
+          key={selected._id}
           s={s}
           booking={selected}
           busy={busy}
-          close={recordId && back ? back : () => setSelectedId("")}
+          close={() => setSelectedId("")}
           run={run}
         />
       )}
@@ -215,202 +221,149 @@ function Status({ value }: { value: string }) {
   );
 }
 
-function BookingDetail({ s, booking, busy, close, run }: any) {
-  const [tab, setTab] = useState<
-    "summary" | "people" | "invoice" | "payments" | "operations"
-  >("summary");
-  const payments = s.payments.filter(
-    (payment: Row) => payment.bookingId === booking._id,
-  );
-  const invoices = s.invoices.filter(
-    (invoice: Row) => invoice.bookingId === booking._id,
-  );
-  const invoice =
-    invoices.find((item: Row) => item.status === "Issued") || invoices[0];
-  const operations = s.staff.filter(
-    (person: Row) => person.role === "operations" && person.status === "active",
-  );
-  return (
-    <Modal
-      title={`${booking.bookingNumber} · ${booking.destination}`}
-      close={close}
-    >
-      <div className="booking-detail-head">
-        <div>
-          <Status value={booking.status} />{" "}
-          {booking.financialException && <Status value="Payment review" />}
-        </div>
-        <div className="booking-tabs">
-          <button
-            className={tab === "summary" ? "active" : ""}
-            onClick={() => setTab("summary")}
-          >
-            <FileText /> Summary
-          </button>
-          <button
-            className={tab === "people" ? "active" : ""}
-            onClick={() => setTab("people")}
-          >
-            <Users /> People
-          </button>
-          {s.actor.role !== "operations" && (
-            <button
-              className={tab === "invoice" ? "active" : ""}
-              onClick={() => setTab("invoice")}
-            >
-              <ReceiptText /> Invoice
-            </button>
-          )}
-          {s.actor.role !== "operations" && booking.paymentTracking !== false && (
-            <button
-              className={tab === "payments" ? "active" : ""}
-              onClick={() => setTab("payments")}
-            >
-              <WalletCards /> Payments
-            </button>
-          )}
-          <button
-            className={tab === "operations" ? "active" : ""}
-            onClick={() => setTab("operations")}
-          >
-            <ClipboardCheck /> Operations
-          </button>
-        </div>
+function BookingDetail({ s, booking, busy, close, run, standalone = false }: any) {
+  const [tab, setTab] = useState<"summary" | "people" | "invoice" | "payments" | "operations">("summary");
+  const canViewFinance = s.actor.role !== "operations";
+  const owner = s.actor.role === "owner";
+  const payments = s.payments.filter((payment: Row) => payment.bookingId === booking._id);
+  const invoices = s.invoices.filter((invoice: Row) => invoice.bookingId === booking._id);
+  const invoice = invoices.find((item: Row) => item._id === booking.invoiceId && ["Draft", "Issued"].includes(item.status))
+    || invoices.find((item: Row) => item.status === "Issued")
+    || invoices.find((item: Row) => item.status === "Draft");
+  const operations = s.staff.filter((person: Row) => person.role === "operations" && person.status === "active");
+  const title = `${booking.bookingNumber} · ${booking.destination || "Destination pending"}`;
+  const changesUrl = `/settlements/${encodeURIComponent(booking._id)}`;
+  const customerName = booking.customerName || s.customers?.find((person: Row) => person._id === booking.customerId)?.name
+    || (canViewFinance ? booking.payer?.name : "") || booking.travellers?.find((person: Row) => person.lead)?.name;
+  const pendingMinor = Number(booking.pendingPaymentMinor ?? payments
+    .filter((payment: Row) => payment.status === "Pending verification")
+    .reduce((sum: number, payment: Row) => sum + Number(payment.amountMinor || 0), 0));
+  const balanceDue = Number(booking.outstandingMinor || 0);
+  const received = Number(booking.verifiedPaidMinor || 0);
+  const paymentTitle = booking.paymentTracking === false ? "Not tracked"
+    : balanceDue === 0 ? (booking.status === "Cancelled" || received === 0 ? "No balance due" : "Paid")
+    : received > 0 ? "Partly paid" : "Unpaid";
+  const invoiceTitle = booking.status === "Cancelled" && invoice?.status === "Draft"
+    ? "Closed by cancellation" : invoice?.status || "Not available";
+  const tabs = [
+    { key: "summary", label: "Overview", icon: FileText },
+    { key: "people", label: canViewFinance ? "People & billing" : "People", icon: Users },
+    ...(canViewFinance ? [{ key: "invoice" as const, label: "Invoice", icon: ReceiptText }] : []),
+    ...(canViewFinance && booking.paymentTracking !== false ? [{ key: "payments" as const, label: "Payments", icon: WalletCards }] : []),
+    { key: "operations", label: "Trip", icon: ClipboardCheck },
+  ] as const;
+  const next = booking.status === "Cancelled" ?
+    { label: "Review cancellation", detail: "Check the cancellation and any remaining fee or refund.", href: changesUrl }
+    : booking.openBookingChange ?
+      { label: booking.openBookingChange.kind?.endsWith("cancellation") ? "Review cancellation request" : "Review change request",
+        detail: booking.openBookingChange.status === "Awaiting customer" ? "Record the customer's decision on this request." :
+          "The Owner must review this request before it goes to the customer.", href: changesUrl }
+    : booking.financialClosed ?
+      { label: "View booking history", detail: "The booking's financial settlement is closed.", href: changesUrl }
+    : booking.packageChangePending ?
+      { label: "Review package change", detail: "Finish the customer's package change before issuing the invoice.",
+        href: booking.quoteId ? `/quotations/${encodeURIComponent(booking.quoteId)}` : changesUrl }
+    : invoice?.status === "Draft" && owner ?
+      { label: "Review invoice draft", detail: "Check billing and charges before issuing the invoice.", tab: "invoice" as const }
+    : owner && pendingMinor > 0 ?
+      { label: "Review payments", detail: "Confirm the customer's reported payments.", tab: "payments" as const }
+    : booking.status === "Trip completed" && balanceDue > 0 ?
+      { label: "Review balance", detail: "The trip is complete. The booking still has a balance due.", tab: "payments" as const }
+    : booking.status === "Trip completed" ?
+      { label: "Review trip", detail: "The trip is complete.", tab: "operations" as const }
+    : booking.status === "Awaiting advance" && !booking.operationsReleased && booking.paymentTracking !== false ?
+      { label: "Open payments", detail: "Review the advance received for this booking.", tab: "payments" as const }
+    : booking.operationsReleased ?
+      { label: "Open trip details", detail: "Review services and their confirmation status.", href: `/operations/${encodeURIComponent(booking._id)}` }
+    : owner ?
+      { label: "Open trip checklist", detail: "Choose who will coordinate the trip when it is ready.", tab: "operations" as const }
+    : invoice?.status === "Draft" && canViewFinance ?
+      { label: "Check billing details", detail: "The Owner can issue the invoice after reviewing the draft.", tab: "people" as const }
+    : { label: "Review trip", detail: "The Owner will start coordination when the booking is ready.", tab: "operations" as const };
+  const body = <>
+    <dl className="booking-status-bar">
+      <div><dt>Booking</dt><dd><Status value={booking.status} /></dd></div>
+      {canViewFinance && <>
+        <div><dt>Invoice</dt><dd><Status value={invoiceTitle} /></dd></div>
+        <div><dt>Payment</dt><dd><Status value={paymentTitle} /></dd></div>
+      </>}
+    </dl>
+    <nav className="booking-tabs" aria-label="Booking sections">
+      {tabs.map(({ key, label, icon: Icon }) => <button type="button" key={key} className={tab === key ? "active" : ""}
+        aria-current={tab === key ? "true" : undefined} onClick={() => setTab(key)}><Icon /> {label}</button>)}
+    </nav>
+    {tab === "summary" && <div className="booking-summary">
+      <div className="booking-next-action">
+        <div><b>Next step</b>
+          <p>{canViewFinance ? next.detail : "Check the services assigned for this trip."}</p></div>
+        {canViewFinance && next.href ? <Link className="button primary" href={next.href}>{next.label} <ArrowRight /></Link>
+          : <button type="button" className="button primary" onClick={() => setTab(canViewFinance ? next.tab || "operations" : "operations")}>
+            {canViewFinance ? next.label : "Open trip tab"} <ArrowRight />
+          </button>}
       </div>
-      {tab === "summary" && (
-        <Summary
-          s={s}
-          booking={booking}
-          invoice={invoice}
-          busy={busy}
-          run={run}
-        />
-      )}
-      {tab === "people" && (
-        <People s={s} booking={booking} busy={busy} run={run} />
-      )}
-      {tab === "invoice" && s.actor.role !== "operations" && (
-        <InvoiceEditor s={s} booking={booking} invoice={invoice} busy={busy} run={run} />
-      )}
-      {tab === "payments" && s.actor.role !== "operations" && booking.paymentTracking !== false && (
-        <Payments
-          s={s}
-          booking={booking}
-          rows={payments}
-          busy={busy}
-          run={run}
-        />
-      )}
-      {tab === "operations" && (
-        <Operations
-          s={s}
-          booking={booking}
-          staff={operations}
-          busy={busy}
-          run={run}
-        />
-      )}
-    </Modal>
-  );
+      <section className="booking-route">
+        <div><span>Customer</span><b>{customerName || "Customer details pending"}</b></div>
+        <div><span>Travel dates</span><b>{travelDates(booking.serviceStart, booking.serviceEnd)}</b></div>
+        <div><span>{canViewFinance ? "Accepted quote" : "Lead traveller"}</span><b>{canViewFinance
+          ? [booking.agreementSnapshot?.quoteNumber, booking.agreementSnapshot?.quoteVersion ? `Version ${booking.agreementSnapshot.quoteVersion}` : ""].filter(Boolean).join(" · ") || "Accepted package"
+          : booking.travellers?.find((person: Row) => person.lead)?.name || "Needs details"}</b></div>
+      </section>
+      {canViewFinance && <>
+        {booking.paymentTracking !== false && <BookingMoney booking={booking} pendingMinor={pendingMinor} />}
+        {owner && booking.paymentTracking === false && !booking.financialClosed && booking.status !== "Cancelled" &&
+          <button type="button" className="button secondary" disabled={busy} onClick={() => {
+            if (window.confirm("Start tracking customer payments? Review past receipts and enter any earlier payments separately.")) {
+              run("booking-enable-payments", { bookingId: booking._id, version: booking.version }, false);
+            }
+          }}>Start tracking payments</button>}
+        <div className="booking-record-links">
+          {booking.quoteId && <Link className="button secondary" href={`/quotations/${encodeURIComponent(booking.quoteId)}`}>View accepted quotation</Link>}
+          {next.href !== changesUrl && <Link className="button secondary" href={changesUrl}>Changes & cancellation</Link>}
+        </div>
+      </>}
+    </div>}
+    {tab === "people" && <People key={booking.version} s={s} booking={booking} busy={busy} run={run} />}
+    {tab === "invoice" && canViewFinance &&
+      <InvoiceEditor key={`${booking.version}:${invoice?._id}:${invoice?.version}`} s={s} booking={booking} invoice={invoice}
+        busy={busy} run={run} openPeople={() => setTab("people")} />}
+    {tab === "payments" && canViewFinance && booking.paymentTracking !== false &&
+      <Payments s={s} booking={booking} rows={payments} pendingMinor={pendingMinor} busy={busy} run={run} />}
+    {tab === "operations" && <Operations s={s} booking={booking} staff={operations} busy={busy} run={run} />}
+  </>;
+  return standalone ? <section className="panel booking-record-page" aria-label={title}>
+    <div className="booking-record-title">
+      <div><p className="eyebrow">Booking</p><h2>{title}</h2></div>
+      <Link className="button secondary" href="/bookings"><ArrowLeft /> Back to bookings</Link>
+    </div>
+    {body}
+  </section> : <Modal title={title} close={close}>{body}</Modal>;
 }
 
-function Summary({ s, booking, invoice, busy, run }: any) {
-  const [voidReason, setVoidReason] = useState("");
-  const option = booking.agreementSnapshot?.selectedOption;
-  return (
-    <div className="booking-summary">
-      <section className="booking-route">
-        <div>
-          <span>Service dates</span>
-          <b>
-            {booking.serviceStart || "Indicative"} →{" "}
-            {booking.serviceEnd || "To be confirmed"}
-          </b>
-        </div>
-        <div>
-          <span>Accepted option</span>
-          <b>{option?.name || "Approved package"}</b>
-        </div>
-        <div>
-          <span>Lead traveller</span>
-          <b>
-            {booking.travellers?.find((person: Row) => person.lead)?.name ||
-              "Needs details"}
-          </b>
-        </div>
-      </section>
-      {s.actor.role !== "operations" && (
-        <>
-          <section className="document-strip">
-            <div>
-              <ReceiptText />
-              <span>
-                <b>{invoice?.invoiceNumber || "Invoice draft"}</b>
-                <small>{invoice?.status || "Draft"}</small>
-              </span>
-            </div>
-            <div>
-              {invoice?.documentId && (
-                <a
-                  className="button secondary"
-                  href={`/api/documents/finance/${invoice.documentId}`}
-                  download
-                >
-                  <Download /> Download invoice
-                </a>
-              )}
-              {s.actor.role === "owner" && invoice?.status === "Draft" && (
-                <button
-                  className="button primary"
-                  disabled={busy}
-                  onClick={() =>
-                    run("invoice-issue", {
-                      bookingId: booking._id,
-                      bookingVersion: booking.version,
-                    })
-                  }
-                >
-                  <FileCheck2 /> Issue invoice
-                </button>
-              )}
-            </div>
-          </section>
-          {s.actor.role === "owner" &&
-            invoice?.status === "Issued" &&
-            booking.verifiedPaidMinor === 0 && (
-              <details className="payment-reverse">
-                <summary>Void and create a correction invoice</summary>
-                <div className="inline-action">
-                  <input
-                    value={voidReason}
-                    onChange={(event) => setVoidReason(event.target.value)}
-                    placeholder="Required correction reason"
-                  />
-                  <button
-                    className="button secondary"
-                    disabled={busy || voidReason.trim().length < 3}
-                    onClick={() =>
-                      run("invoice-void", {
-                        invoiceId: invoice._id,
-                        version: invoice.version,
-                        reason: voidReason,
-                      })
-                    }
-                  >
-                    Void invoice
-                  </button>
-                </div>
-              </details>
-            )}
-          <p className="truth-note">
-            <ShieldCheck /> {booking.paymentTracking === false
-              ? "Confirm hotels and transport in Operations before marking the trip complete."
-              : "Accepted quote, verified cash and supplier confirmation are tracked separately."}
-          </p>
-        </>
-      )}
-    </div>
-  );
+function travelDates(start?: string, end?: string) {
+  if (!start) return "Dates pending";
+  const format = (value: string) => new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "medium", timeZone: "Asia/Kolkata",
+  }).format(new Date(value));
+  if (!Number.isFinite(Date.parse(start))) return "Dates pending";
+  return end && end !== start && Number.isFinite(Date.parse(end))
+    ? `${format(start)} to ${format(end)}` : format(start);
+}
+
+function BookingMoney({ booking, pendingMinor }: { booking: Row; pendingMinor: number }) {
+  const refundDue = Number(booking.refundPendingMinor || 0);
+  const creditToReview = Math.max(0, Number(booking.unappliedCreditMinor || 0) - refundDue);
+  const values: [string, number][] = [
+    ["Booking total", booking.totalMinor],
+    ["Received", booking.verifiedPaidMinor || 0],
+    ["Awaiting verification", pendingMinor],
+    ["Balance due", booking.outstandingMinor || 0],
+  ];
+  if (refundDue > 0) values.push(["Refund due", refundDue]);
+  if (booking.refundedMinor > 0) values.push(["Refund paid", booking.refundedMinor]);
+  if (creditToReview > 0) values.push(["Credit to review", creditToReview]);
+  return <dl className="booking-money-summary">
+    {values.map(([label, amount]) => <div key={label}><dt>{label}</dt><dd>{money(amount, booking.currency)}</dd></div>)}
+  </dl>;
 }
 
 function People({ s, booking, busy, run }: any) {
@@ -431,8 +384,8 @@ function People({ s, booking, busy, run }: any) {
       id: traveller.id, name: traveller.name, type: traveller.type, lead: traveller.lead,
       dateOfBirth: traveller.dateOfBirth, nationality: traveller.nationality, phone: traveller.phone, notes: traveller.notes,
     })),
-    advanceDueAt: local(booking.advanceDueAt),
-    balanceDueAt: local(booking.balanceDueAt),
+    advanceDueAt: indiaInput(booking.advanceDueAt),
+    balanceDueAt: indiaInput(booking.balanceDueAt),
     paymentNote: booking.paymentNote || "",
     coordinatorNotes: booking.coordinatorNotes || "",
   });
@@ -489,8 +442,8 @@ function People({ s, booking, busy, run }: any) {
                 ...traveller, passportNumber: identity.passports[traveller.id] || "",
               })),
             } : {}),
-            advanceDueAt: iso(data.advanceDueAt),
-            balanceDueAt: iso(data.balanceDueAt),
+            advanceDueAt: indiaIso(data.advanceDueAt, booking.advanceDueAt),
+            balanceDueAt: indiaIso(data.balanceDueAt, booking.balanceDueAt),
           },
         });
       }}
@@ -641,13 +594,13 @@ function People({ s, booking, busy, run }: any) {
         </button>
       </div>
       {booking.paymentTracking !== false && <><Field
-        label="Advance due"
+        label="Advance due (IST)"
         type="datetime-local"
         value={data.advanceDueAt}
         set={(value: string) => setData({ ...data, advanceDueAt: value })}
       />
       <Field
-        label="Balance due"
+        label="Balance due date (IST)"
         type="datetime-local"
         value={data.balanceDueAt}
         set={(value: string) => setData({ ...data, balanceDueAt: value })}
@@ -671,7 +624,7 @@ function People({ s, booking, busy, run }: any) {
   );
 }
 
-function InvoiceEditor({ s, booking, invoice, busy, run }: any) {
+function InvoiceEditor({ s, booking, invoice, busy, run, openPeople }: any) {
   const normalize = (line: Row) => line.kind ? {
     id: line.id || crypto.randomUUID(), kind: line.kind, hsnCode: line.hsnCode || "",
     description: line.description || "", quantity: line.quantityNumber ?? line.quantity ?? 1,
@@ -681,7 +634,8 @@ function InvoiceEditor({ s, booking, invoice, busy, run }: any) {
     id: crypto.randomUUID(), kind: "Charge", hsnCode: "998552", description: line.description || "Travel services",
     quantity: 1, unitPrice: Number(line.totalMinor || booking.totalMinor) / 100, gstRate: 0,
   };
-  const [data, setData] = useState({
+  const [saved] = useState(() => ({
+    payer: { name: booking.payer?.name || "", billingAddress: booking.payer?.billingAddress || "", deliveryAddress: booking.payer?.deliveryAddress || "", phone: booking.payer?.phone || "", taxId: booking.payer?.taxId || "" },
     taxMode: invoice?.taxMode || "No GST",
     placeOfSupply: invoice?.placeOfSupply || booking.payer?.placeOfSupply || "",
     buyerStateCode: invoice?.buyerStateCode || booking.payer?.stateCode || "",
@@ -689,79 +643,110 @@ function InvoiceEditor({ s, booking, invoice, busy, run }: any) {
     tcsRate: Number(invoice?.tcsRate || 0),
     copyLabels: (invoice?.copyLabels || s.invoiceTemplate?.copyLabels || ["Customer copy"]).join(", "),
     lines: (invoice?.lines || []).map(normalize),
-  });
+  }));
+  const [data, setData] = useState(saved);
+  const [voidReason, setVoidReason] = useState("");
+  const dirty = JSON.stringify(data) !== JSON.stringify(saved);
+  const canIssue = Boolean(booking.payer?.name && !booking.packageChangePending && !booking.openBookingChange &&
+    !booking.financialClosed && booking.status !== "Cancelled");
   const updateLine = (index: number, patch: any) => setData({ ...data, lines: data.lines.map((line: any, item: number) => item === index ? { ...line, ...patch } : line) });
   let totals: any = null;
   let calculationError = "";
   try { totals = calculateInvoice(data.lines, data.taxMode as any, data.tcsRate, s.invoiceTemplate?.roundTaxToRupee ?? true); }
   catch (error) { calculationError = (error as Error).message; }
   if (!invoice) return <div className="booking-empty"><ReceiptText /><b>Invoice draft is missing</b><p>Refresh the booking or contact the Owner.</p></div>;
-  if (invoice.status !== "Draft") return (
-    <div className="issued-invoice-card"><FileCheck2 /><div><b>{invoice.invoiceNumber}</b><p>Issued invoice</p></div><a className="button secondary" href={`/api/documents/finance/${invoice.documentId}`} download><Download /> Download invoice</a></div>
-  );
-  if (s.actor.role !== "owner") return <div className="warning-box"><b>Owner review required</b><p>Sales can complete payer and billing details. Only the Owner edits tax lines and issues the invoice.</p></div>;
+  if (invoice.status === "Issued") {
+    const canVoid = s.actor.role === "owner" && booking.status !== "Cancelled" && !booking.financialClosed &&
+      !booking.latestChangeId && !booking.operationsReleased && !booking.packageChangePending && !booking.openBookingChange &&
+      Number(booking.verifiedPaidMinor || 0) === 0;
+    return <>
+      <div className="issued-invoice-card">
+        <FileCheck2 /><div><b>{invoice.invoiceNumber}</b><p>Issued invoice</p></div>
+        {invoice.documentId && <a className="button secondary" href={`/api/documents/finance/${encodeURIComponent(invoice.documentId)}`} download><Download /> Download invoice</a>}
+      </div>
+      {canVoid ? <details className="payment-reverse booking-invoice-correction">
+        <summary>Void and create a correction draft</summary>
+        <div className="inline-action">
+          <Field label="Correction reason" value={voidReason} set={setVoidReason} />
+          <button type="button" className="button secondary" disabled={busy || voidReason.trim().length < 3} onClick={() =>
+            run("invoice-void", { invoiceId: invoice._id, version: invoice.version, reason: voidReason }, false)}>
+            Void invoice
+          </button>
+        </div>
+      </details> : <p className="booking-invoice-correction">
+        <Link href={`/settlements/${encodeURIComponent(booking._id)}`}>Open booking changes</Link> for adjustments to this invoice.
+      </p>}
+    </>;
+  }
+  if (booking.status === "Cancelled" || booking.financialClosed) return <div className="warning-box">
+    <b>{booking.status === "Cancelled" ? "Booking cancelled" : "Booking closed"}</b>
+    <p>Open booking changes to review the invoice history or remaining adjustments.</p>
+    <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}`}>Open booking changes</Link>
+  </div>;
+  if (s.actor.role !== "owner") return <div className="warning-box"><b>Owner review required</b>
+    <p>Sales can complete billing details. The Owner edits invoice lines and issues the invoice.</p>
+    <button type="button" className="button secondary" onClick={openPeople}>Open billing details</button>
+  </div>;
   return (
     <form className="invoice-editor" onSubmit={(event) => {
       event.preventDefault();
-      run("invoice-draft-save", {
+      void run("invoice-draft-save", {
         invoiceId: invoice._id, version: invoice.version, bookingId: booking._id,
-        taxMode: data.taxMode, placeOfSupply: data.placeOfSupply, buyerStateCode: data.buyerStateCode,
+        payer: data.payer, taxMode: data.taxMode, placeOfSupply: data.placeOfSupply, buyerStateCode: data.buyerStateCode,
         dueDate: data.dueDate, tcsRate: Number(data.tcsRate),
         copyLabels: data.copyLabels.split(",").map((item: string) => item.trim()).filter(Boolean).slice(0, 6),
         lines: data.lines.map((line: any) => ({ ...line, quantity: String(line.quantity), unitPrice: String(line.unitPrice), gstRate: Number(line.gstRate) })),
-      });
+      }, false);
     }}>
-      <div className="invoice-editor-intro"><div><h3>Invoice draft</h3><p>Add charge rows for money and note rows for travel information. Save before issuing.</p></div><span><Calculator /> Must equal {money(booking.totalMinor, booking.currency)}</span></div>
-      <div className="invoice-meta-grid">
-        <label><span>Tax method</span><select value={data.taxMode} onChange={(event) => setData({ ...data, taxMode: event.target.value })}><option>CGST + SGST</option><option>IGST</option><option>No GST</option></select></label>
-        <label><span>Place of supply</span><input value={data.placeOfSupply} onChange={(event) => setData({ ...data, placeOfSupply: event.target.value })} /></label>
-        <label><span>State code</span><input value={data.buyerStateCode} onChange={(event) => setData({ ...data, buyerStateCode: event.target.value })} /></label>
-        <label><span>Due date</span><input type="date" value={data.dueDate} onChange={(event) => setData({ ...data, dueDate: event.target.value })} /></label>
-        <label><span>TCS %</span><input type="number" min="0" max="100" step="0.01" value={data.tcsRate} onChange={(event) => setData({ ...data, tcsRate: Number(event.target.value) })} /></label>
-        <label className="copy-label-field"><span><Copy /> Print-copy labels</span><input value={data.copyLabels} onChange={(event) => setData({ ...data, copyLabels: event.target.value })} /><small>Comma separated. Same invoice number and data.</small></label>
+      <InvoiceDocumentEditor template={s.invoiceTemplate} booking={booking} data={data} setData={setData} updateLine={updateLine} totals={totals} calculationError={calculationError} busy={busy} />
+      {(booking.packageChangePending || booking.openBookingChange) && <p role="status">Resolve the open booking or package change before issuing this invoice.</p>}
+      {totals && totals.grandTotalMinor !== booking.totalMinor && <div className="warning-box"><b>Total does not match booking</b>
+        <p>Difference {money(Math.abs(totals.grandTotalMinor - booking.totalMinor), booking.currency)}. Match the agreed total of {money(booking.totalMinor, booking.currency)}, or apply the agreed package change first.</p></div>}
+      <div className="invoice-editor-foot">
+        <div className="booking-record-links">
+          <button className="button secondary" disabled={busy || !dirty || !totals || totals.grandTotalMinor !== booking.totalMinor}><Check /> Save invoice draft</button>
+          {dirty ? <button type="button" className="button secondary" disabled>Preview PDF</button>
+            : <a className="button secondary" href={`/api/documents/finance/${encodeURIComponent(booking._id)}?draft=1`} target="_blank" rel="noreferrer"><FileText /> Preview PDF</a>}
+          <button type="button" className="button primary" disabled={dirty || busy || !canIssue || totals?.grandTotalMinor !== booking.totalMinor}
+            onClick={() => {
+              if (window.confirm("Issue this invoice? The issued invoice will receive its final number.")) {
+                run("invoice-issue", { bookingId: booking._id, bookingVersion: booking.version }, false);
+              }
+            }}><FileCheck2 /> Issue invoice</button>
+        </div>
+        <small role="status">{dirty ? "Unsaved changes. Save the draft before previewing or issuing." :
+          !data.payer.name ? "Add billing details before issuing." : "Saved draft"}</small>
       </div>
-      <div className="invoice-line-head"><span>Type</span><span>HSN/SAC</span><span>Description</span><span>Qty</span><span>Unit price</span><span>GST %</span><span /></div>
-      <div className="invoice-lines">
-        {data.lines.map((line: any, index: number) => <div className={`invoice-line ${line.kind.toLowerCase()}`} key={line.id}>
-          <select value={line.kind} onChange={(event) => updateLine(index, { kind: event.target.value })}><option>Charge</option><option>Note</option></select>
-          <input disabled={line.kind === "Note"} value={line.hsnCode} onChange={(event) => updateLine(index, { hsnCode: event.target.value })} />
-          <textarea required value={line.description} onChange={(event) => updateLine(index, { description: event.target.value })} />
-          <input disabled={line.kind === "Note"} type="number" min="0.01" step="0.01" value={line.quantity} onChange={(event) => updateLine(index, { quantity: event.target.value })} />
-          <input disabled={line.kind === "Note"} type="number" min="0" step="0.01" value={line.unitPrice} onChange={(event) => updateLine(index, { unitPrice: event.target.value })} />
-          <input disabled={line.kind === "Note" || data.taxMode === "No GST"} type="number" min="0" max="100" step="0.01" value={line.gstRate} onChange={(event) => updateLine(index, { gstRate: Number(event.target.value) })} />
-          <button type="button" aria-label="Remove invoice line" disabled={data.lines.length === 1} onClick={() => setData({ ...data, lines: data.lines.filter((_: any, item: number) => item !== index) })}><X /></button>
-        </div>)}
-      </div>
-      <div className="invoice-add-actions"><button type="button" className="button secondary" onClick={() => setData({ ...data, lines: [...data.lines, { id: crypto.randomUUID(), kind: "Charge", hsnCode: "998552", description: "", quantity: 1, unitPrice: 0, gstRate: 0 }] })}><Plus /> Add charge</button><button type="button" className="button secondary" onClick={() => setData({ ...data, lines: [...data.lines, { id: crypto.randomUUID(), kind: "Note", hsnCode: "", description: "", quantity: 0, unitPrice: 0, gstRate: 0 }] })}><FileText /> Add note</button></div>
-      {calculationError ? <div className="warning-box"><b>Check invoice rows</b><p>{calculationError}</p></div> : <div className="invoice-totals"><span>Taxable <b>{money(totals.taxableMinor, booking.currency)}</b></span><span>GST <b>{money(totals.totalGstMinor, booking.currency)}</b></span><span>TCS <b>{money(totals.tcsMinor, booking.currency)}</b></span><span className={totals.grandTotalMinor === booking.totalMinor ? "match" : "mismatch"}>Grand total <b>{money(totals.grandTotalMinor, booking.currency)}</b></span></div>}
-      {totals && totals.grandTotalMinor !== booking.totalMinor && <div className="warning-box"><b>Total does not match booking</b><p>Adjust charge rows until the invoice equals {money(booking.totalMinor, booking.currency)}. If the agreed price changed, use the approved booking-change workflow.</p></div>}
-      <div className="invoice-editor-foot"><button className="button primary" disabled={busy || !totals || totals.grandTotalMinor !== booking.totalMinor}><Check /> Save invoice draft</button><small>GST and TCS settings must be approved by your accountant before live use.</small></div>
     </form>
   );
 }
 
-function Payments({ s, booking, rows, busy, run }: any) {
+function Payments({ s, booking, rows, pendingMinor, busy, run }: any) {
   const [show, setShow] = useState(false);
   const [amend, setAmend] = useState(false);
+  const cancelled = booking.status === "Cancelled";
+  const canRecord = !booking.financialClosed && (!cancelled ||
+    (s.actor.role === "owner" && Number(booking.outstandingMinor || 0) > 0));
   return (
     <div className="payment-workspace">
+      <BookingMoney booking={booking} pendingMinor={pendingMinor} />
       <div className="section-actions">
-        <p>
-          Evidence is never treated as verified cash until Owner approves it.
-        </p>
-        <button className="button primary" onClick={() => setShow(!show)}>
-          <Plus /> Record payment
-        </button>
+        <p>{booking.financialClosed ? "Payment history is read-only while the booking is financially closed." :
+          cancelled ? "The Owner can record an outstanding cancellation fee. Refunds are handled in booking changes." :
+          "The Owner verifies payments before the balance changes."}</p>
+        {canRecord && <button type="button" className="button primary" onClick={() => setShow(!show)}>
+          <Plus /> {show ? "Close payment form" : "Record payment"}
+        </button>}
       </div>
-      {show && (
-        <PaymentForm
-          booking={booking}
-          busy={busy}
-          submit={async (data: any) => {
-            if (await run("payment-submit", data)) setShow(false);
-          }}
-        />
-      )}
+      {(booking.refundPendingMinor > 0 || booking.unappliedCreditMinor > 0 || cancelled) &&
+        <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}?tab=refunds`}>Review refunds and cancellation</Link>}
+      {show && canRecord && <PaymentForm
+        booking={booking}
+        busy={busy}
+        submit={async (data: any) => {
+          if (await run("payment-submit", data, false)) setShow(false);
+        }}
+      />}
       <div className="payment-list">
         {rows.map((payment: Row) => (
           <PaymentRow
@@ -777,11 +762,11 @@ function Payments({ s, booking, rows, busy, run }: any) {
           <div className="booking-empty">
             <Banknote />
             <b>No payment submitted</b>
-            <p>The booking remains Awaiting advance.</p>
+            <p>{canRecord ? "Record the first amount received from this customer." : "There are no payment entries for this booking."}</p>
           </div>
         )}
       </div>
-      {s.actor.role === "owner" && (
+      {s.actor.role === "owner" && !cancelled && !booking.financialClosed && (
         <section className="advance-amend">
           <button className="text-button" onClick={() => setAmend(!amend)}>
             {booking.requiredAdvanceMinor > 0 ? "Change required advance" : "Set required advance"}
@@ -790,7 +775,7 @@ function Payments({ s, booking, rows, busy, run }: any) {
             <AdvanceAmend
               booking={booking}
               busy={busy}
-              submit={(data: any) => run("booking-advance-amend", data)}
+              submit={(data: any) => run("booking-advance-amend", data, false)}
             />
           )}
         </section>
@@ -800,11 +785,12 @@ function Payments({ s, booking, rows, busy, run }: any) {
 }
 
 function PaymentForm({ booking, busy, submit }: any) {
-  const [data, setData] = useState({
+  const [data, setData] = useState(() => ({
     bookingId: booking._id,
+    commandId: crypto.randomUUID(),
     amount: "",
     currency: booking.currency,
-    receivedAt: local(new Date().toISOString()),
+    receivedAt: indiaInput(new Date().toISOString()),
     method: "Bank transfer",
     reference: "",
     payerName: booking.payer?.name || "",
@@ -812,9 +798,15 @@ function PaymentForm({ booking, busy, submit }: any) {
     evidenceName: "",
     evidenceType: "",
     evidenceBase64: "",
-  });
+  }));
+  const [uploading, setUploading] = useState(false);
+  const [evidenceError, setEvidenceError] = useState("");
   async function file(file?: File) {
+    setEvidenceError("");
+    setData((current) => ({ ...current, evidenceName: "", evidenceType: "", evidenceBase64: "" }));
     if (!file) return;
+    if (!["image/jpeg", "image/png", "application/pdf"].includes(file.type))
+      throw new Error("Choose a JPG, PNG or PDF.");
     if (file.size > 1_500_000)
       throw new Error("Evidence file must be 1.5 MB or smaller.");
     const buffer = await file.arrayBuffer();
@@ -822,40 +814,37 @@ function PaymentForm({ booking, busy, submit }: any) {
     let binary = "";
     for (let index = 0; index < bytes.length; index += 8192)
       binary += String.fromCharCode(...bytes.subarray(index, index + 8192));
-    setData({
-      ...data,
+    setData((current) => ({
+      ...current,
       evidenceName: file.name,
       evidenceType: file.type,
       evidenceBase64: btoa(binary),
-    });
+    }));
   }
   return (
     <form
       className="form-grid payment-form"
       onSubmit={(event) => {
         event.preventDefault();
-        submit({ ...data, receivedAt: iso(data.receivedAt) });
+        if (!uploading) submit({ ...data, receivedAt: indiaIso(data.receivedAt) });
       }}
     >
       <Field
         label="Amount"
         type="number"
         min="0.01"
+        max={booking.status === "Cancelled" ? Number(booking.outstandingMinor || 0) / 100 : undefined}
         step="0.01"
         value={data.amount}
         set={(value: string) => setData({ ...data, amount: value })}
         required
       />
+      <label className="field">
+        <span>Booking currency</span>
+        <input value={data.currency} readOnly />
+      </label>
       <Field
-        label="Currency"
-        value={data.currency}
-        set={(value: string) =>
-          setData({ ...data, currency: value.toUpperCase() })
-        }
-        required
-      />
-      <Field
-        label="Received date"
+        label="Received date and time (IST)"
         type="datetime-local"
         value={data.receivedAt}
         set={(value: string) => setData({ ...data, receivedAt: value })}
@@ -888,6 +877,7 @@ function PaymentForm({ booking, busy, submit }: any) {
           }
         />
         <small>{data.evidenceName}</small>
+        {evidenceError && <small role="alert">{evidenceError}</small>}
       </label>
       <Field
         label="Payment note"
@@ -896,7 +886,7 @@ function PaymentForm({ booking, busy, submit }: any) {
         area
         span
       />
-      <Foot busy={busy} text="Submit for verification" />
+      <Foot busy={busy || uploading} text="Submit for verification" />
     </form>
   );
 }
@@ -909,12 +899,12 @@ function PaymentRow({ s, booking, payment, busy, run }: any) {
         <b>{money(payment.amountMinor, payment.currency)}</b>
         <small>
           {payment.method} ·{" "}
-          {new Date(payment.receivedAt).toLocaleDateString("en-IN")}
+          {shortIndiaTime(payment.receivedAt)}
         </small>
       </div>
       <div>
         <Status value={payment.status} />
-        <small>{payment.reference || "Evidence attached"}</small>
+        <small>{payment.reference || (payment.evidenceId ? "Evidence attached" : "No reference")}</small>
       </div>
       <div className="payment-links">
         {payment.evidenceId && (
@@ -934,7 +924,7 @@ function PaymentRow({ s, booking, payment, busy, run }: any) {
           </a>
         )}
       </div>
-      {s.actor.role === "owner" &&
+      {s.actor.role === "owner" && !booking.financialClosed &&
         payment.status === "Pending verification" && (
           <div className="payment-review">
             <input
@@ -951,7 +941,7 @@ function PaymentRow({ s, booking, payment, busy, run }: any) {
                   version: payment.version,
                   decision: "Verified",
                   reason,
-                })
+                }, false)
               }
             >
               <Check /> Verify
@@ -965,14 +955,14 @@ function PaymentRow({ s, booking, payment, busy, run }: any) {
                   version: payment.version,
                   decision: "Rejected",
                   reason,
-                })
+                }, false)
               }
             >
               <X /> Reject
             </button>
           </div>
         )}
-      {s.actor.role === "owner" && payment.status === "Verified" && (
+      {s.actor.role === "owner" && !booking.financialClosed && payment.status === "Verified" && (
         <details className="payment-reverse">
           <summary>Reverse verified payment</summary>
           <input
@@ -987,7 +977,7 @@ function PaymentRow({ s, booking, payment, busy, run }: any) {
                 paymentId: payment._id,
                 version: payment.version,
                 reason,
-              })
+              }, false)
             }
           >
             Record reversal
@@ -1052,6 +1042,8 @@ function Operations({ s, booking, staff, busy, run }: any) {
     booking.operationsAssigneeIds || [],
   );
   const [reason, setReason] = useState("");
+  if (booking.status === "Cancelled") return <div className="booking-empty"><ClipboardCheck /><b>Trip cancelled</b>
+    <p>Check the booking changes for cancellation details.</p></div>;
   if (booking.operationsReleased) {
     return (
       <div className="operations-board">
@@ -1065,7 +1057,8 @@ function Operations({ s, booking, staff, busy, run }: any) {
             </p>
           </div>
         </div>
-        {booking.operationsChecklist.map((item: Row) => (
+        <a className="button primary" href={`/operations/${encodeURIComponent(booking._id)}`}>Open trip details</a>
+        {(booking.operationsChecklist || []).map((item: Row) => (
           <div className="checklist-row" key={item.id}>
             <span className="task-check">
               <Check />
@@ -1089,7 +1082,7 @@ function Operations({ s, booking, staff, busy, run }: any) {
     );
   const advanceMet =
     booking.verifiedPaidMinor >= booking.requiredAdvanceMinor &&
-    booking.requiredAdvanceMinor > 0;
+    (booking.requiredAdvanceMinor > 0 || booking.pricedPackage === true || booking.optionalAdvance === true);
   const requiresOverride = booking.paymentTracking !== false && !advanceMet;
   return (
     <form
@@ -1184,10 +1177,10 @@ function Modal({
       <section className="quote-modal booking-modal">
         <header>
           <div>
-            <p className="eyebrow">Phase 3 booking</p>
+            <p className="eyebrow">Booking</p>
             <h2>{title}</h2>
           </div>
-          <button className="icon-button" onClick={close}>
+          <button type="button" className="icon-button" aria-label="Close booking" onClick={close}>
             <X />
           </button>
         </header>

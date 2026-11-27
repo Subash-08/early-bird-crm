@@ -1,5 +1,6 @@
 import { actor } from "@/server/auth";
 import { collection } from "@/server/db";
+import { previewBookingInvoice } from "@/server/bookings";
 import { buildFinancialPdf, invoicePrintSnapshot } from "@/server/financial-pdf";
 
 export const runtime = "nodejs";
@@ -10,6 +11,13 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const person = await actor(request.headers);
     if (person.role === "operations") throw new Error("403: Financial documents are not available to Operations.");
     const { id } = await context.params;
+    if (new URL(request.url).searchParams.get("draft") === "1") {
+      const bytes = await previewBookingInvoice(person, id);
+      return new Response(Buffer.from(bytes), { headers: {
+        "Content-Type": "application/pdf", "Content-Disposition": 'inline; filename="invoice-draft.pdf"',
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+      } });
+    }
     const document = await (await collection("financeDocuments")).findOne({ _id: id, org: person.org });
     if (!document) throw new Error("404: Document not found.");
     const booking = await (await collection("bookings")).findOne({ _id: document.bookingId, org: person.org });

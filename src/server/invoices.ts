@@ -109,8 +109,12 @@ export async function saveInvoiceDraft(a: Actor, input: unknown) {
       await collection("bookings")
     ).findOne({ _id: draft.bookingId, org: a.org }, { session });
     if (!booking) throw new Error("404: Booking not found.");
+    if (booking.status === "Cancelled") throw new Error("A cancelled booking cannot edit its trip invoice. Open Booking changes.");
     if (booking.financialClosed)
       throw new Error("Financial settlement is closed. Reopen it before editing the invoice.");
+    await (await collection("bookings")).updateOne(
+      { _id: booking._id, org: a.org }, { $inc: { financialRevision: 1 } }, { session },
+    );
     const invoice = await (
       await collection("invoices")
     ).findOne({ _id: draft.invoiceId, bookingId: booking._id, org: a.org }, { session });
@@ -152,6 +156,10 @@ export async function saveInvoiceDraft(a: Actor, input: unknown) {
     );
     if (!result.matchedCount)
       throw new Error("409: Invoice changed. Refresh before saving again.");
+    if (draft.payer) await (await collection("bookings")).updateOne(
+      { _id: booking._id, org: a.org },
+      { $set: { payer: { ...booking.payer, ...draft.payer }, updatedAt: now() }, $inc: { version: 1 } }, { session },
+    );
     await audit(a, booking._id, "Invoice draft and print-copy labels updated", session);
     return invoice._id;
   });

@@ -112,7 +112,71 @@ describe("administration completion and reports", () => {
     await workbook.xlsx.read((await import("node:stream")).Readable.from(xlsxParts));
     const sheet = workbook.getWorksheet("Customer register");
     expect(sheet?.rowCount).toBe(3);
-    expect([sheet?.getCell("A2").value, sheet?.getCell("A3").value]).toContain("Standalone Customer");
+    expect([sheet?.getCell("B2").value, sheet?.getCell("B3").value]).toContain("Standalone Customer");
+  });
+
+  it("scopes booking balances and invoice data in profiles, registers and Excel", async () => {
+    const register = await import("../src/server/customer-register");
+    const assigned: Actor = { ...owner, id: "register-assigned", role: "sales" };
+    const teammate: Actor = { ...assigned, id: "register-collaborator" };
+    const customerId = "register-finance-customer";
+    const bookingId = "register-finance-booking";
+    const documentFields = { org, version: 1, createdAt: stamp, updatedAt: stamp };
+    await (await db.collection("customers")).insertOne({ ...documentFields, _id: customerId, name: "Scoped payment customer", assigneeId: assigned.id });
+    await (await db.collection("enquiries")).insertOne({ ...documentFields, _id: "register-finance-enquiry", customerId,
+      destination: "Register refund example", stage: "Won", assigneeId: assigned.id, collaboratorIds: [teammate.id] });
+    await (await db.collection("bookings")).insertOne({ ...documentFields, _id: bookingId, customerId, enquiryId: "register-finance-enquiry",
+      bookingNumber: "EB-BK-SCOPED", destination: "Register refund example", status: "Cancelled", serviceStart: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+      currency: "INR", totalMinor: 5_000, outstandingMinor: 0, salesAssigneeId: assigned.id });
+    await (await db.collection("payments")).insertMany([
+      { ...documentFields, _id: "finance-reg-verified", bookingId, referenceKey: "finance-reg-verified", status: "Verified", amountMinor: 15_000 },
+      { ...documentFields, _id: "finance-reg-pending", bookingId, referenceKey: "finance-reg-pending", status: "Pending verification", amountMinor: 1_255,
+        evidenceId: "private-payment-pdf", reference: "private-payment-reference" },
+      { ...documentFields, _id: "finance-reg-reversed", bookingId, referenceKey: "finance-reg-reversed", status: "Reversed", amountMinor: 99_999 },
+    ]);
+    await (await db.collection("settlementEntries")).insertMany([
+      { ...documentFields, _id: "finance-reg-approved", bookingId, referenceKey: "finance-reg-approved", status: "Posted", kind: "Refund approved", baseMinor: 6_000 },
+      { ...documentFields, _id: "finance-reg-refunded", bookingId, referenceKey: "finance-reg-refunded", status: "Posted", kind: "Refund paid", baseMinor: 1_500 },
+      { ...documentFields, _id: "finance-reg-reversed-refund", bookingId, referenceKey: "finance-reg-reversed-refund", status: "Posted", kind: "Refund paid", baseMinor: 900 },
+      { ...documentFields, _id: "finance-reg-reversal", bookingId, referenceKey: "finance-reg-reversal", status: "Posted", kind: "Reversal", targetId: "finance-reg-reversed-refund" },
+    ]);
+    await (await db.collection("invoices")).insertOne({ ...documentFields, _id: "finance-reg-invoice", bookingId,
+      invoiceVersion: 1, status: "Issued", invoiceNumber: "EB-REG-I", totalMinor: 15_000, documentId: "private-invoice-document" });
+    await (await db.collection("invoices")).insertOne({ ...documentFields, _id: "finance-reg-draft", bookingId,
+      invoiceVersion: 2, status: "Archived", totalMinor: 18_100 });
+
+    const profile = await crm.customerDetail(assigned, customerId);
+    expect(profile.bookings).toMatchObject([{ invoiceStatus: "Issued", finance: {
+      agreedMinor: 5_000, verifiedMinor: 15_000, pendingMinor: 1_255, balanceMinor: 0,
+      refundPendingMinor: 4_500, refundedMinor: 1_500, creditMinor: 8_500,
+    } }]);
+    expect(JSON.stringify(profile)).not.toMatch(/private-payment-pdf|private-payment-reference/);
+    expect(await crm.customerDetail(teammate, customerId)).toMatchObject({ bookings: [], invoices: [] });
+
+    const filters = { destination: "Register refund example" };
+    const allowed = await register.customerRegister(assigned, filters);
+    expect(allowed.rows).toMatchObject([{ invoiceNumber: "EB-REG-I", invoiceStatus: "Issued", bookingCurrency: "INR",
+      agreedAmount: 50, receivedAmount: 150, pendingAmount: 12.55, balanceAmount: 0,
+      refundPendingAmount: 45, refundedAmount: 15, creditAmount: 40 }]);
+    expect(JSON.stringify(allowed)).not.toMatch(/private-payment|private-invoice-document/);
+    const scoped = await register.customerRegister(teammate, filters);
+    expect(scoped.rows[0]).toMatchObject({ bookingNumber: "EB-BK-SCOPED", bookingStatus: "Cancelled" });
+    expect(scoped.rows[0].receivedAmount).toBeUndefined();
+    expect(scoped.rows[0].invoiceNumber).toBeUndefined();
+    expect(scoped.rows[0].financeBookingId).toBeUndefined();
+
+    const excel = new ExcelJS.Workbook();
+    await excel.xlsx.read(await register.exportCustomerRegister(assigned, filters, false, "xlsx"));
+    const sheet = excel.getWorksheet("Customer register")!;
+    const pendingColumn = sheet.getRow(1).values as (string | undefined)[];
+    expect(sheet.getRow(2).getCell(pendingColumn.indexOf("Awaiting verification")).value).toBe(12.55);
+    const parts: Buffer[] = [];
+    for await (const part of await register.exportCustomerRegister(teammate, filters, false, "csv")) parts.push(Buffer.from(part));
+    expect(Buffer.concat(parts).toString("utf8")).not.toMatch(/EB-REG-I|12\.55/);
+
+    const summary = await reports.reportData(owner, filters);
+    expect(summary.departures).toEqual([]);
+    expect(summary.finance).toMatchObject([{ invoicedMinor: 15_000, pendingVerificationMinor: 1_255, refundsPendingMinor: 4_500, refundedMinor: 1_500 }]);
   });
 
   it("restricts document numbers to authorized editors and supports clearing them", async () => {
@@ -239,6 +303,62 @@ describe("administration completion and reports", () => {
     expect(alertDestination("operations", "booking:ops:1:2", booking.recordId)).toEqual(["operations", booking.recordId]);
     expect(alertDestination("sales", "quote-accepted:1", "quote:1")).toEqual(["quotations", "quote:1"]);
     expect(alertDestination("operations", "invoice:issued:1", booking.recordId)).toEqual(["notifications"]);
+  });
+
+  it("exports all filtered enquiries with the same India-time and role scope as the list", async () => {
+    const agency = "enquiry-export-test";
+    const boss: Actor = { ...owner, org: agency };
+    const sales: Actor = { ...boss, id: "export-sales", role: "sales" };
+    const driver: Actor = { ...boss, id: "export-driver", role: "operations" };
+    const { exportEnquiries } = await import("../src/server/enquiry-export");
+    const base = { org: agency, version: 1 };
+    await (await db.collection("customers")).insertMany(Array.from({ length: 125 }, (_, i) => ({
+      ...base, _id: `export-customer-${i}`, name: "=Sample Customer", phone: "+919900000099", pan: "PRIVATE", passportNumber: "PRIVATE",
+    })));
+    await (await db.collection("enquiries")).insertMany(Array.from({ length: 125 }, (_, i) => ({
+      ...base, _id: `export-enquiry-${i}`, customerId: `export-customer-${i}`, assigneeId: sales.id, collaboratorIds: ["export-collaborator"],
+      stage: "New", source: "Phone", destination: "Munnar", adults: 2, nextAction: "Call to confirm dates",
+      updatedAt: "2026-11-20T18:30:00.000Z", createdAt: "2026-11-20T18:30:00.000Z", notes: "Customer prefers morning travel", childrenAges: "2 children: 5, 9", nextFollowUp: "2026-11-22T04:30:00.000Z",
+    })));
+    await (await db.collection("enquiries")).insertMany([
+      { ...base, _id: "export-before-day", customerId: "export-customer-1", assigneeId: sales.id, stage: "New", source: "Phone", updatedAt: "2026-11-20T18:29:59.999Z" },
+      { ...base, _id: "export-other-source", customerId: "export-customer-1", assigneeId: sales.id, stage: "New", source: "WhatsApp", updatedAt: "2026-11-21T18:29:59.999Z" },
+      { ...base, _id: "export-private", customerId: "export-customer-1", assigneeId: "another-sales", stage: "New", source: "Phone", updatedAt: "2026-11-20T18:30:00.000Z" },
+    ]);
+    const filters = { query: "Sample Customer", status: "New", source: "Phone", from: "2026-11-21", to: "2026-11-21" };
+    const list = await crm.snapshot(sales, "enquiries", { ...filters, pageSize: 10 });
+    expect(list.pagination.total).toBe(125);
+    expect(list.enquiries).toHaveLength(10);
+    const excel = new ExcelJS.Workbook();
+    await excel.xlsx.read(await exportEnquiries(sales, filters));
+    const sheet = excel.getWorksheet("Enquiries")!;
+    expect(sheet.rowCount).toBe(126);
+    expect(sheet.getCell("A2").value).toBe(1);
+    expect(sheet.getCell("A126").value).toBe(125);
+    expect(sheet.getCell("B2").value).toBe("21-11-2026");
+    expect(sheet.getCell("C2").value).toBe("=Sample Customer");
+    expect(sheet.getCell("D2").value).toBe("+919900000099");
+    expect(sheet.getCell("F2").value).toBe("2 children: 5, 9");
+    expect(sheet.getCell("M2").value).toBe("Customer prefers morning travel\nCall to confirm dates");
+    expect(sheet.getRow(1).values).toEqual([undefined,
+      "S.No.", "Enquiry date", "Customer name", "Contact number", "Adults", "Children", "Travel dates",
+      "Destination", "Source", "Assigned to", "Status", "Next follow-up (IST)", "Remarks",
+    ]);
+    expect(JSON.stringify(sheet.model)).not.toMatch(/PRIVATE/);
+    const collaborator = { ...sales, id: "export-collaborator" };
+    expect((await crm.snapshot(collaborator, "enquiries", filters)).pagination.total).toBe(125);
+    expect((await crm.snapshot(boss, "enquiries", filters)).pagination.total).toBe(126);
+    await expect(exportEnquiries(driver, filters)).rejects.toThrow("403");
+    await expect(exportEnquiries(sales, { ...filters, assigneeId: "another-sales" })).rejects.toThrow("403");
+    await expect(exportEnquiries(sales, { ...filters, from: "2026-11-22" })).rejects.toThrow("Start date");
+    await expect(exportEnquiries(sales, { ...filters, source: "invalid" })).rejects.toThrow();
+    const empty = new ExcelJS.Workbook();
+    await empty.xlsx.read(await exportEnquiries({ ...sales, id: "unassigned" }, filters));
+    expect(empty.getWorksheet("Enquiries")!.rowCount).toBe(1);
+    const otherAgency = new ExcelJS.Workbook();
+    await otherAgency.xlsx.read(await exportEnquiries({ ...boss, org: "another-org" }, filters));
+    expect(otherAgency.getWorksheet("Enquiries")!.rowCount).toBe(1);
+    expect((await crm.snapshot(sales, "enquiries", { ...filters, query: "[" })).pagination.total).toBe(0);
   });
 
   it("renders an Owner-only invoice-settings sample without issuing or numbering an invoice", async () => {

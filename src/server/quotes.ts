@@ -1,8 +1,12 @@
+import { calculateInvoice } from "@/lib/invoice-domain";
 import { z } from "zod";
 import type { ClientSession } from "mongodb";
 import { type Actor, canAccess, canWorkEnquiry } from "@/lib/domain";
 import {
+  agreedPriceOptions,
+  hasPackageWork,
   assertApproverReady,
+  starterQuoteTerms,
   minor,
   optionAmounts,
   quoteContentSchema,
@@ -101,8 +105,6 @@ async function nextQuoteNumber(a: Actor, s: ClientSession) {
 export function requestGaps(e: Row) {
   const gaps: string[] = [];
   if (!e.destination) gaps.push("destination");
-  if (e.dateMode !== "Exact" && !e.travelPreference)
-    gaps.push("travel date or flexible range");
   if (e.adults === null && !e.childrenAges && !e.infants)
     gaps.push("traveller count");
   if (!e.services) gaps.push("services required");
@@ -121,18 +123,18 @@ export function requestGaps(e: Row) {
 export async function enquiryQuoteWorkspace(a: Actor, quoteId: string) {
   const q = await quoteAccess(a, quoteId, undefined, true);
   const [enquiry, customer, quoteTemplates, booking] = await Promise.all([
-    (await collection("enquiries")).findOne({ _id: q.enquiryId, org: a.org }, { projection: { destination: 1 } }),
+    (await collection("enquiries")).findOne({ _id: q.enquiryId, org: a.org }, { projection: { destination: 1, services: 1, serviceResponsibility: 1, hotelPreference: 1, rooms: 1, pickup: 1, dropoff: 1, specialRequirements: 1 } }),
     (await collection("customers")).findOne({ _id: q.customerId, org: a.org }, { projection: { name: 1 } }),
     ["Requested", "Needs information", "Draft"].includes(q.status)
-      ? (await collection("quoteTemplates")).find({ org: a.org, active: true }, { projection: { name: 1, active: 1 } }).sort({ name: 1 }).limit(100).toArray()
+      ? (await collection("quoteTemplates")).find({ org: a.org, active: true }, { projection: { name: 1, active: 1, destination: 1 } }).sort({ name: 1 }).limit(100).toArray()
       : [],
-    q.status === "Accepted" ? (await collection("bookings")).findOne({ quoteId: q._id, org: a.org }, { projection: { bookingNumber: 1, status: 1, salesAssigneeId: 1 } }) : null,
+    q.status === "Accepted" ? (await collection("bookings")).findOne({ quoteId: q._id, org: a.org }, { projection: { bookingNumber: 1, status: 1, salesAssigneeId: 1, invoiceStatus: 1, operationsReleased: 1, financialClosed: 1 } }) : null,
   ]);
   const canOpenBooking = Boolean(booking && (a.role === "owner" || booking.salesAssigneeId === a.id));
   const invoice = booking && canOpenBooking
     ? await (await collection("invoices")).findOne({ org: a.org, bookingId: booking._id, status: "Issued" }, { projection: { documentId: 1, invoiceNumber: 1 } })
     : null;
-  return { quote: publicQuoteForRole(q, a.role), enquiry, customer, quoteTemplates, booking: booking && { _id: booking._id, bookingNumber: booking.bookingNumber, status: booking.status, canOpen: canOpenBooking, invoice } };
+  return { quote: publicQuoteForRole(q, a.role), enquiry, customer, quoteTemplates, booking: booking && { _id: booking._id, bookingNumber: booking.bookingNumber, status: booking.status, canOpen: canOpenBooking, invoice, requiresBookingChange: booking.invoiceStatus === "Issued" || Boolean(booking.operationsReleased || booking.financialClosed) || booking.status === "Cancelled" } };
 }
 
 function reusablePackage(content: QuoteContent): QuoteContent {
@@ -183,9 +185,9 @@ export async function requestQuote(a: Actor, input: unknown) {
       summary: "",
       destinations: e.destination || e.travelPreference,
       dateScope: e.dateMode === "Exact" ? "Exact" : "Indicative",
-      startDate: e.dateMode === "Exact" ? e.departure : "",
-      endDate: e.dateMode === "Exact" ? e.returnDate : "",
-      dateLabel: e.dateMode === "Exact" ? "" : e.travelPreference,
+      startDate: e.dateMode === "Exact" ? (e.departure || "") : "",
+      endDate: e.dateMode === "Exact" ? (e.returnDate || "") : "",
+      dateLabel: e.dateMode === "Exact" ? "" : (e.travelPreference || ""),
       adults: e.adults || 0,
       childrenAges: e.childrenAges || "",
       infants: e.infants || 0,
@@ -195,14 +197,14 @@ export async function requestQuote(a: Actor, input: unknown) {
       transport: [],
       options: [],
       optionalExtras: [],
-      inclusions: [],
-      exclusions: [],
+      inclusions: starterQuoteTerms.inclusions,
+      exclusions: starterQuoteTerms.exclusions,
       currency: "INR",
       advanceAmount: "0",
       advanceDue: "",
       balanceTerms: "",
       validUntil: "",
-      cancellationTerms: "",
+      cancellationTerms: starterQuoteTerms.cancellationTerms,
       customerNotes: "",
       internalNotes: p.requestNote,
     };
@@ -287,15 +289,20 @@ export async function saveQuote(
         throw new Error("Each price option must have a unique ID.");
       if (oldOptions.some((item) => minor(item.internalCost || "0") > 0 && !content.options.some((next) => next.id === item.id)))
         throw new Error("Ask the Owner to remove a price option that has an internal cost.");
+      content.showPrices = q.content?.showPrices ?? true;
       content.internalNotes = String(q.content?.internalNotes || "");
       content.options = content.options.map((item) => ({ ...item, internalCost: costs.get(item.id) || "0" }));
+    }
+    if (content.coverId && content.coverId !== q.content?.coverId &&
+      !await (await collection("quoteCovers")).findOne({ _id: content.coverId, org: a.org, quoteId: q._id }, { session: s })) {
+      throw new Error("Choose a cover photo uploaded for this quotation.");
     }
     const r = await (
       await collection("quotes")
     ).updateOne(
       { _id: q._id, org: a.org, version },
       {
-        $set: { content, status: "Draft", updatedAt: now() },
+        $set: { content, status: q.status === "Needs information" ? q.status : "Draft", updatedAt: now() },
         $inc: { version: 1 },
       },
       { session: s },
@@ -459,6 +466,8 @@ export async function approveQuote(a: Actor, input: unknown) {
       ...content,
       options,
       optionalExtras,
+      startDate: content.dateScope === "Exact" ? content.startDate : "",
+      endDate: content.dateScope === "Exact" ? content.endDate : "",
       advanceAmount: "0",
       advanceAmountMinor: 0,
       advanceDue: "",
@@ -469,6 +478,10 @@ export async function approveQuote(a: Actor, input: unknown) {
     ).findOne({ _id: q.customerId, org: a.org }, { session: s });
     if (!customer) throw new Error("Customer no longer exists.");
     const publicContent = stripInternal(contentWithAmounts);
+    const previous = q.createdFromId ? await (await collection("quotes")).findOne({_id:q.createdFromId,org:a.org},{session:s,projection:{"snapshot.content":1}}) : null;
+    const sections = {itinerary:"Daily plan",options:"Package options and prices",stays:"Hotels",transport:"Transport",optionalExtras:"Extras",inclusions:"Included",exclusions:"Excluded",validUntil:"Valid until",customerNotes:"Customer notes",summary:"Summary",startDate:"Travel dates",endDate:"Travel dates",dateLabel:"Travel dates",destinations:"Destination",cancellationTerms:"Cancellation terms"};
+    const changedSections = previous?.snapshot?.content ? [...new Set(Object.entries(sections).filter(([key]) =>
+      JSON.stringify(previous.snapshot.content[key]) !== JSON.stringify(publicContent[key])).map(([,label]) => label))] : [];
     const company = await getActiveInvoiceTemplate(a, s);
     const snapshot = {
       quoteNumber: q.quoteNumber,
@@ -479,6 +492,7 @@ export async function approveQuote(a: Actor, input: unknown) {
         email: customer.email,
       },
       content: publicContent,
+      pricedPackage: true,
       paymentHandledInBooking: true,
       company: {
         legalName: company.legalName,
@@ -507,6 +521,7 @@ export async function approveQuote(a: Actor, input: unknown) {
         $set: {
           content: contentWithAmounts,
           snapshot,
+          changedSections,
           status: "Approved",
           pdfStatus: "Queued",
           approvedAt: now(),
@@ -610,6 +625,13 @@ export async function reviseQuote(a: Actor, input: unknown) {
       .sort({ quoteVersion: -1 })
       .limit(1)
       .next();
+    if (latest?._id !== q._id && !(q.status === "Accepted" && !q.amendmentRequested && latest?.status === "Superseded")) throw new Error("Open the latest package version to make changes.");
+    const booked = await (await collection("bookings")).findOne({org: a.org, quoteGroupId: q.groupId}, {session: s});
+    if (booked) {
+      if (booked.invoiceStatus === "Issued" || booked.operationsReleased || booked.financialClosed || booked.status === "Cancelled")
+        throw new Error("Open Booking changes for an issued invoice, cancelled booking or trip already in progress.");
+      await (await collection("bookings")).updateOne({_id: booked._id}, {$set: {packageChangePending: true, updatedAt: now()}, $inc: {version: 1}}, {session: s});
+    }
     const next = id(),
       quoteVersion = (latest?.quoteVersion || q.quoteVersion) + 1,
       raw = structuredClone(q.content || q.snapshot?.content);
@@ -686,6 +708,8 @@ export async function reviseQuote(a: Actor, input: unknown) {
         },
         { session: s },
       );
+    await (await collection("tasks")).updateMany({org:a.org,quoteId:q._id,status:{$nin:["Done","Cancelled"]}},{$set:{status:"Done",note:"Revised package started",updatedAt:now()},$inc:{version:1}},{session:s});
+    if (q.assigneeId !== a.id) await notify(a,q.assigneeId,`quote-revised:${next}`,`Package v${quoteVersion} is ready to edit`,next,s);
     await audit(
       a,
       next,
@@ -811,6 +835,48 @@ export async function shareQuote(a: Actor, input: unknown) {
   });
 }
 
+async function applyAgreedPackage(a: Actor, booking: Row, quote: Row, selectedId: string, acceptedAt: string, session: ClientSession) {
+  if (!booking.packageChangePending || booking.invoiceStatus === "Issued" || booking.operationsReleased || booking.financialClosed || booking.status === "Cancelled")
+    throw new Error("Open Booking changes to update this trip.");
+  const invoice = await (await collection("invoices")).findOne({bookingId: booking._id, org: a.org, status: "Draft"}, {session});
+  if (!invoice) throw new Error("An editable invoice is required to apply the revised package.");
+  const content = quote.snapshot.content;
+  if (booking.currency !== content.currency) throw new Error("Keep the booking currency when revising its package.");
+  const selected = content.options.find((option: Row) => option.id === selectedId);
+  const totalMinor = Number(selected.totalMinor);
+  if (booking.requiredAdvanceMinor > totalMinor) throw new Error("Reduce the required advance before accepting a lower package price.");
+  const agreementSnapshot = {quoteNumber: quote.quoteNumber, quoteVersion: quote.quoteVersion, approvedAt: quote.snapshot.approvedAt,
+    acceptedAt, selectedOptionId: selectedId, selectedOption: selected, content};
+  const paid = Number(booking.verifiedPaidMinor || 0);
+  await (await collection("bookingAgreementHistory")).insertOne({_id: booking._id + ":v" + booking.quoteVersion, version: 1, org: a.org, bookingId: booking._id,
+    agreement: booking.agreementSnapshot, invoiceDraft: invoice, replacedAt: now(), replacedBy: a.id}, {session});
+  const line = {id: id(), kind: "Charge", hsnCode: "998552", description: content.title || "Travel package", quantity: 1, unitPrice: totalMinor / 100, gstRate: 0};
+  const totals = calculateInvoice([line], "No GST", 0, false);
+  await (await collection("invoices")).updateOne({_id: invoice._id}, {$set: {lines: totals.lines, totals, totalMinor, taxMode: "No GST", tcsRate: 0, updatedAt: now()}, $inc: {version: 1}}, {session});
+  await (await collection("bookings")).updateOne({_id: booking._id}, {$set: {quoteId: quote._id, quoteVersion: quote.quoteVersion, agreementSnapshot, totalMinor,
+    destination: content.destinations, serviceStart: content.startDate, serviceEnd: content.endDate,
+    expectedTravellers: {adults: content.adults, childrenAges: content.childrenAges, infants: content.infants},
+    outstandingMinor: booking.paymentTracking === false ? 0 : Math.max(0, totalMinor - paid), unappliedCreditMinor: Math.max(0, paid - totalMinor),
+    packageChangePending: false, updatedAt: now()}, $inc: {version: 1}}, {session});
+  await audit(a, booking._id, `Customer accepted package v${quote.quoteVersion}. Review the new invoice draft before issuing.`, session);
+}
+
+export async function keepAcceptedPackage(a: Actor, input: unknown) {
+  owner(a);
+  const p = z.object({quoteId: z.string(), version: z.number()}).strict().parse(input);
+  return transact(async session => {
+    const q = await quoteAccess(a, p.quoteId, session);
+    if (q.status !== "Accepted" || !q.amendmentRequested || q.version !== p.version) throw new Error("Refresh to see the current agreed package.");
+    const newer = await (await collection("quotes")).find({org:a.org,groupId:q.groupId,quoteVersion:{$gt:q.quoteVersion}},{session,projection:{_id:1}}).toArray();
+    await (await collection("tasks")).updateMany({org:a.org,quoteId:{$in:newer.map(row => row._id)},status:{$nin:["Done","Cancelled"]}},{$set:{status:"Cancelled",note:"Original package kept",updatedAt:now()},$inc:{version:1}},{session});
+    await (await collection("quotes")).updateMany({org: a.org, groupId: q.groupId, quoteVersion: {$gt: q.quoteVersion}}, {$set: {status: "Superseded", updatedAt: now()}, $inc: {version: 1}}, {session});
+    await (await collection("quotes")).updateOne({_id: q._id}, {$set: {amendmentRequested: false, updatedAt: now()}, $inc: {version: 1}}, {session});
+    await (await collection("bookings")).updateOne({org: a.org, quoteId: q._id}, {$set: {packageChangePending: false, updatedAt: now()}, $inc: {version: 1}}, {session});
+    await (await collection("enquiries")).updateOne({_id: q.enquiryId, org: a.org}, {$set: {stage: "Won", updatedAt: now()}, $inc: {version: 1}}, {session});
+    await audit(a, q._id, "Kept the agreed package and withdrew later versions", session);
+  });
+}
+
 export async function decideQuote(a: Actor, input: unknown) {
   const p = z
     .object({
@@ -831,15 +897,17 @@ export async function decideQuote(a: Actor, input: unknown) {
       throw new Error(
         "Record the approved PDF as shared before the customer decision.",
       );
-    const options = q.snapshot?.content?.options || [];
+    const options = agreedPriceOptions(q.snapshot?.content);
     const selectedOptionId = p.selectedOptionId || (options.length === 1 ? options[0].id : "");
+    let updatedBooking = false;
     if (p.decision === "Accepted") {
+      if (!options.length) throw new Error("Add and share a price in a new version before recording acceptance.");
       if (q.snapshot?.content?.validUntil && indiaInput(p.decidedAt).slice(0, 10) > q.snapshot.content.validUntil)
         throw new Error("The quote had expired by the acceptance date. Create and share a new version.");
       if (
         !selectedOptionId ||
         !options.some(
-          (x: Row) => x.id === selectedOptionId,
+          (option) => option.id === selectedOptionId,
         )
       )
         throw new Error("Choose the package the customer accepted.");
@@ -856,10 +924,16 @@ export async function decideQuote(a: Actor, input: unknown) {
         },
         { session: s },
       );
-      if (other)
-        throw new Error(
-          "409: Another version is already accepted. Owner must resolve it deliberately.",
-        );
+      if (other) {
+        if (!other.amendmentRequested || other.quoteVersion >= q.quoteVersion)
+          throw new Error("Another package version was accepted. Refresh before recording this reply.");
+        const booked = await (await collection("bookings")).findOne({org: a.org, quoteId: other._id}, {session: s});
+        if (booked) {
+          await applyAgreedPackage(a, booked, q, selectedOptionId, p.decidedAt, s);
+          updatedBooking = true;
+        }
+        await (await collection("quotes")).updateOne({_id: other._id, org: a.org, status: "Accepted"}, {$set: {status: "Superseded", supersededBy: q._id, updatedAt: now()}, $inc: {version: 1}}, {session: s});
+      }
     }
     if (p.decision !== "Accepted" && !p.reason)
       throw new Error("Add the customer reason or requested changes.");
@@ -905,7 +979,12 @@ export async function decideQuote(a: Actor, input: unknown) {
       },
       { session: s },
     );
-    if (p.decision === "Accepted" || p.decision === "Rejected") {
+    const priorAgreement = p.decision === "Rejected" && q.createdFromId
+      ? await (await collection("quotes")).findOne({
+          org: a.org, groupId: q.groupId, status: "Accepted",
+        }, { session: s, projection: { _id: 1 } })
+      : null;
+    if (p.decision === "Accepted" || (p.decision === "Rejected" && !priorAgreement)) {
       const enquiry = await (
         await collection("enquiries")
       ).findOneAndUpdate(
@@ -913,7 +992,7 @@ export async function decideQuote(a: Actor, input: unknown) {
         {
           $set: {
             ...(p.decision === "Accepted"
-              ? { stage: "Won", nextAction: "Create booking" }
+              ? { stage: "Won", nextAction: updatedBooking ? "" : "Create booking" }
               : { stage: "Lost", reason: p.reason, nextAction: "" }),
             nextFollowUp: "",
             updatedAt: now(),
@@ -985,6 +1064,8 @@ export async function saveTemplate(a: Actor, input: unknown) {
   owner(a);
   const p = templateSchema.parse(input);
   p.content = reusablePackage(p.content);
+  if (p.content.coverId && !await (await collection("quoteCovers")).findOne({ _id: p.content.coverId, org: a.org }))
+    throw new Error("Choose an available cover photo.");
   const tid = p.id || id(),
     c = await collection("quoteTemplates"),
     old = p.id ? await c.findOne({ _id: p.id, org: a.org }) : null;
@@ -1031,6 +1112,7 @@ export async function applyTemplate(a: Actor, input: unknown) {
       version: z.number(),
       templateId: z.string(),
       replace: z.boolean().default(false),
+      confirmDestination: z.string().trim().max(300).optional(),
     })
     .strict()
     .parse(input);
@@ -1042,20 +1124,28 @@ export async function applyTemplate(a: Actor, input: unknown) {
       await collection("quoteTemplates")
     ).findOne({ _id: p.templateId, org: a.org, active: true }, { session: s });
     if (!t) throw new Error("Template is unavailable.");
-    const hasWork = ["itinerary", "stays", "transport", "options", "optionalExtras", "inclusions", "exclusions"].some((key) => q.content?.[key]?.length);
+    const hasWork = hasPackageWork(q.content);
     if (hasWork && !p.replace) throw new Error("Confirm replacing the current draft with the template.");
     if (a.role !== "owner" && q.content?.options?.some((option: { internalCost?: string }) => minor(option.internalCost || "0") > 0))
       throw new Error("Ask the Owner to replace a draft that already has private supplier costs.");
     const source = reusablePackage(quoteContentSchema.parse(t.content));
     const previousDestination = String(q.content?.destinations || "").trim();
-    if (previousDestination && t.destination && previousDestination.toLowerCase() !== String(t.destination).trim().toLowerCase())
-      throw new Error("Choose a template for the same destination as this quote.");
+    const templateDestination = String(t.destination || source.destinations || "").trim();
+    const destinationChanges = Boolean(previousDestination && templateDestination &&
+      previousDestination.toLowerCase() !== templateDestination.toLowerCase());
+    if (destinationChanges && p.confirmDestination !== templateDestination)
+      throw new Error(`Confirm changing this quotation from ${previousDestination} to ${templateDestination} before applying the template.`);
     const merged = {
       ...source,
       options: a.role === "owner" ? source.options : source.options.map((option) => ({ ...option, internalCost: "0" })),
       internalNotes: q.content?.internalNotes || "",
-      title: q.content?.title || source.title,
-      destinations: previousDestination || source.destinations,
+      showPrices: q.content?.showPrices ?? true,
+      coverId: source.coverId || q.content?.coverId || '',
+      inclusions: source.inclusions.length ? source.inclusions : starterQuoteTerms.inclusions,
+      exclusions: source.exclusions.length ? source.exclusions : starterQuoteTerms.exclusions,
+      cancellationTerms: source.cancellationTerms || starterQuoteTerms.cancellationTerms,
+      title: destinationChanges ? source.title : q.content?.title || source.title,
+      destinations: destinationChanges ? templateDestination : previousDestination || templateDestination,
       adults: q.content?.adults || 0,
       childrenAges: q.content?.childrenAges || "",
       infants: q.content?.infants || 0,
@@ -1071,7 +1161,7 @@ export async function applyTemplate(a: Actor, input: unknown) {
       {
         $set: {
           content: merged,
-          status: "Draft",
+          status: q.status === "Needs information" ? q.status : "Draft",
           templateId: t._id,
           updatedAt: now(),
         },
@@ -1140,7 +1230,7 @@ export async function expireQuotes() {
   )
     .find({
       status: { $in: ["Approved", "Sent"] },
-      "snapshot.content.validUntil": { $lt: today },
+      "snapshot.content.validUntil": { $gt: "", $lt: today },
     })
     .limit(200)
     .toArray();

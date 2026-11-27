@@ -1,8 +1,16 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { earlyBirdQuoteBrand as quoteBrand } from "@/lib/quote-branding";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import { indiaInput, indiaIso } from "@/lib/workspace-time";
-import { displayMinor, quoteApprovalIssues, quoteContentSchema, quoteOptionPrice } from "@/lib/quote-domain";
+import Link from "next/link";
+import { quoteStatusLabel } from "@/lib/quote-status-label";
+import dynamic from "next/dynamic";
+import { quoteTextDocument, quoteTextRuns } from "@/lib/quote-rich-text";
+
+const QuoteInlineEditor = dynamic(() => import("./quote-inline-editor"), { ssr: false });
+import { indiaInput, indiaIso, shortIndiaTime } from "@/lib/workspace-time";
+import { agreedPriceOptions, suggestedQuoteServices, hasPackageWork, starterQuoteTerms, quoteApprovalIssues, quoteContentSchema, quoteOptionPrice } from "@/lib/quote-domain";
+import { packageReference } from "@/lib/package-reference";
 import { packageDocument } from "@/lib/package-document";
 import {
   AlertCircle,
@@ -82,14 +90,7 @@ function defaultContent() {
     internalNotes: "",
   };
 }
-function optionPrice(option: Parameters<typeof quoteOptionPrice>[0] & { totalMinor?: number }, currency: string) {
-  try {
-    const total = option.totalMinor ?? quoteOptionPrice(option).totalMinor;
-    return Number.isFinite(total) ? displayMinor(total, currency) : "Check price";
-  } catch {
-    return "Check price";
-  }
-}
+
 
 
 function packageDate(value?: string) {
@@ -206,9 +207,7 @@ export function Quotations({
                 <Status value={r.pdfStatus} />
               </span>
               <span>
-                {r.snapshot?.content?.validUntil ||
-                  r.content?.validUntil ||
-                  "Not set"}
+                {packageDate(r.snapshot?.content?.validUntil || r.content?.validUntil) || "Not set"}
               </span>
               <ArrowRight />
             </button>
@@ -252,7 +251,7 @@ function Status({ value }: { value: string }) {
     <span
       className={`badge ${String(value).toLowerCase().replaceAll(" ", "-")}`}
     >
-      {value}
+      {quoteStatusLabel(value)}
     </span>
   );
 }
@@ -343,23 +342,30 @@ export function LinkedQuote({ quoteId, actor }: {
     });
     return () => { active = false; };
   }, [quoteId, revision]);
+  const current = details?.quote._id === quoteId ? details : null;
   return <section className="panel enquiry-page-frame quotation-page-frame">
     <header className="panel-head">
-      <div><p>Quotation workspace</p><h2>{details ? `${details.quote.quoteNumber} · Version ${details.quote.quoteVersion}` : "Quotation"}</h2></div>
+      <div><p>Quotation workspace</p><h2>{current ? `${current.quote.quoteNumber} · Version ${current.quote.quoteVersion}` : "Quotation"}</h2></div>
       <button type="button" className="button secondary" onClick={() => {
         window.history.pushState(null, "", "/quotations");
         window.scrollTo(0, 0);
       }}><ArrowLeft /> Back to quotations</button>
     </header>
-    {!details ? <p role={error ? "alert" : "status"}>{error || "Loading quotation…"}</p> :
-      <QuoteDetail key={details.quote.version} s={{ actor, quoteTemplates: details.quoteTemplates }}
-        q={details.quote} customer={details.customer} enquiry={details.enquiry} booking={details.booking} busy={busy} error={error}
-        run={async (action: () => Promise<unknown>, openResult = false) => {
+    {!current ? <p role={error ? "alert" : "status"}>{error || "Loading quotation…"}</p> :
+      <QuoteDetail key={`${current.quote._id}:${current.quote.version}`} s={{ actor, quoteTemplates: current.quoteTemplates }}
+        q={current.quote} customer={current.customer} enquiry={current.enquiry} booking={current.booking} busy={busy} error={error}
+        run={async (action: () => Promise<unknown>, destination?: "quotation" | "booking") => {
           setBusy(true); setError("");
           try {
             const result = await action();
-            if (openResult && typeof result === "string") openQuotation(result);
-            else setRevision((value) => value + 1);
+            if (destination === "quotation" && typeof result === "string") openQuotation(result);
+            else if (destination === "booking" && typeof result === "string") {
+              window.history.pushState(null, "", `/bookings/${encodeURIComponent(result)}`);
+              window.scrollTo(0, 0);
+            } else {
+              if (result && typeof result === "object" && "bookingError" in result) setError(String(result.bookingError));
+              setRevision((value) => value + 1);
+            }
             return true;
           } catch (reason) {
             setError(reason instanceof Error ? reason.message : "Could not save the quote.");
@@ -484,21 +490,44 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
   const [panel, setPanel] = useState<
     "editor" | "preview" | "share" | "decision" | "return" | "revise"
   >(editable ? "editor" : "preview");
+  const canRecordAcceptance = agreedPriceOptions(q.snapshot?.content).length > 0;
   const [decisionType, setDecisionType] = useState("Accepted");
-  const [template, setTemplate] = useState(
-    s.quoteTemplates?.find((x: Row) => x.active)?._id || "",
-  );
+  const [downloadClicked, setDownloadClicked] = useState(false);
+  const readyToShare = canShare && q.pdfStatus === "Ready" && ["Approved", "Sent"].includes(q.status);
+  const isPrevious = q.status === "Superseded";
+  const openAction = (next: "share" | "decision" | "revise" | "return") => {
+    setPanel(next);
+    window.requestAnimationFrame(() => {
+      document.getElementById("quotation-action-form")?.focus();
+    });
+  };
+  const [template, setTemplate] = useState("");
   const dirty = JSON.stringify(content) !== JSON.stringify({ ...defaultContent(), ...q.content });
   const save = () => run(() => api("quote-save", content, { id: q._id, version: q.version }));
-  const action = (name: string, data: any) => run(() => api(name, data), name === "quote-revise");
+  const action = (name: string, data: any) =>
+    run(() => api(name, data), name === "quote-revise" ? "quotation" : name === "booking-create" ? "booking" : undefined);
+  const recordReply = (data: any) => {
+    if (data.decision !== "Accepted") return action("quote-decision", data);
+    return run(async () => {
+      await api("quote-decision", data);
+      try {
+        return await api("booking-create", { quoteId: q._id });
+      } catch {
+        return { bookingError: "Customer acceptance was saved. Select Create booking to try again." };
+      }
+    }, "booking");
+  };
   return (
     <>
       {error && <p className="form-error" role="alert">{error}</p>}
+      {q.revisionReason && <div className="info-note"><div><b>What changed</b><p>{q.revisionReason}</p>
+        {!!q.changedSections?.length && <p>{q.changedSections.join(" · ")}</p>}
+        {q.createdFromId && <a href={`/quotations/${encodeURIComponent(q.createdFromId)}`}>View previous version</a>}</div></div>}
       <div className="quote-detail-head">
         <div>
           <Status value={q.status} /> <Status value={q.pdfStatus} />
           <p>
-            {customer?.name} · {enquiry?.destination || content.destinations}
+            {customer?.name} · {content.destinations || enquiry?.destination}
           </p>
         </div>
         <div className="quote-tabs">
@@ -518,16 +547,29 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
           )}
         </div>
       </div>
-      {q.status === "Accepted" && <section className="info-note quotation-booking" aria-label="Trip status">
+      {isPrevious && <section className="quote-next-step" aria-label="Previous version">
+        <div><b>Previous version</b><p>Keep this copy for reference. Open the replacement to continue.</p></div>
+        {q.supersededBy && <Link className="button secondary" href={`/quotations/${encodeURIComponent(q.supersededBy)}`}>
+          Open replacement <ArrowRight />
+        </Link>}
+      </section>}
+      {q.status === "Accepted" && <section className="quote-next-step" aria-label="Trip status">
         <div><b>{booking ? `${booking.bookingNumber} · ${booking.status}` : "Customer accepted"}</b>
-          <p>{booking?.status === "Trip completed" ? "The trip has been marked complete in Operations." : booking ? "Follow the booking for the next step." : "Next step: create the booking for the accepted option."}</p>
+          <p>{q.amendmentRequested ? "A package change is in progress." :
+            booking?.invoice ? "The invoice has been issued." :
+            booking?.status === "Trip completed" ? "The trip is complete. Open the booking to see invoice details." :
+            booking ? "Open the booking to continue. The Owner manages the invoice there." :
+            "Create the booking from this accepted quotation. The Owner can review the invoice draft in Bookings."}</p>
         </div>
         {booking ? <div className="quote-actions">
+          {booking.canOpen && <Link className="button primary" href={`/bookings/${encodeURIComponent(booking._id)}`}>Open booking <ArrowRight /></Link>}
           {booking.invoice?.documentId && <a className="button secondary" href={`/api/documents/finance/${encodeURIComponent(booking.invoice.documentId)}`} download><Download /> Download invoice</a>}
-          {booking.canOpen && <button className="button secondary" onClick={() => window.history.pushState(null, "", `/bookings/${encodeURIComponent(booking._id)}`)}>Open booking</button>}
-          {canShare && <button className="button secondary" onClick={() => window.history.pushState(null, "", "/settlements")}>Booking changes</button>}
+          {canShare && (booking.invoice || booking.requiresBookingChange) && <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}`}>Booking changes</Link>}
         </div> :
-          canShare && <button className="button primary" disabled={busy} onClick={() => action("booking-create", { quoteId: q._id })}>Create booking</button>}
+          canShare && !q.amendmentRequested && <button className="button primary" disabled={busy} onClick={() => action("booking-create", { quoteId: q._id })}>Create booking <ArrowRight /></button>}
+        {q.amendmentRequested && s.actor.role === "owner" && <button className="button secondary" disabled={busy} onClick={() => {
+          if (window.confirm("Withdraw later versions and keep this accepted package?")) action("quote-keep-accepted", {quoteId:q._id, version:q.version});
+        }}>Keep agreed package</button>}
       </section>}
       {(q.status === "Changes requested" || q.customerDecision === "Changes requested") && <div className="info-note">
         <div><b>Customer requested changes</b><p>{q.decisionReason}</p>{q.decisionReference && <p>Reference · {q.decisionReference}</p>}</div>
@@ -538,10 +580,64 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
           <p>{q.missingInformation}</p>
         </div>
       )}
+      {(readyToShare || q.status === "Rejected" || q.status === "Changes requested" ||
+        q.status === "Expired" || q.pdfStatus === "Failed") && !isPrevious && <section className="quote-next-step" aria-label="Next step">
+        <div>
+          <b>{q.status === "Sent" ? "Waiting for the customer" : q.status === "Rejected" ? "Customer declined" :
+            q.status === "Changes requested" ? "Prepare a revised quotation" : q.status === "Expired" ? "Quotation expired" :
+            q.pdfStatus === "Failed" ? "PDF could not be created" : "Ready to send"}</b>
+          <p>{q.status === "Sent" ? (canRecordAcceptance ? "Record the customer’s reply when it arrives." : "You can record changes or a decline. Send a priced version before recording acceptance.") :
+            q.status === "Rejected" ? "The Owner can create a new version if the customer wants another offer." :
+            q.status === "Changes requested" ? "The Owner can update the package in a new version." :
+            q.status === "Expired" ? "Create and send a new version before recording acceptance." :
+            q.pdfStatus === "Failed" ? "The Owner can retry the PDF." :
+            downloadClicked ? "After sending the PDF to the customer, select Mark as sent." :
+            "Download the PDF, send it to the customer, then mark this version as sent."}</p>
+          {q.status === "Sent" && q.lastSharedAt && <p><small>Last sent {shortIndiaTime(q.lastSharedAt)} IST</small></p>}
+          {q.status === "Rejected" && q.decisionReason && <p>{q.decisionReason}</p>}
+        </div>
+        <div className="quote-actions">
+          {q.status === "Approved" && readyToShare && <>
+            <a className="button secondary" href={`/api/documents/quote/${encodeURIComponent(q._id)}`} download onClick={() => setDownloadClicked(true)}><Download /> Download quotation PDF</a>
+            <button type="button" className="button primary" disabled={busy} onClick={() => openAction("share")}><Send /> Mark as sent</button>
+          </>}
+          {q.status === "Sent" && readyToShare && <>
+            {canRecordAcceptance && <button type="button" className="button primary" disabled={busy} onClick={() => { setDecisionType("Accepted"); openAction("decision"); }}><Check /> Customer accepted</button>}
+            <button type="button" className={`button ${canRecordAcceptance ? "secondary" : "primary"}`} disabled={busy} onClick={() => { setDecisionType("Changes requested"); openAction("decision"); }}><FilePenLine /> Customer wants changes</button>
+            <button type="button" className="button secondary" disabled={busy} onClick={() => { setDecisionType("Rejected"); openAction("decision"); }}>Customer declined</button>
+          </>}
+          {s.actor.role === "owner" && q.pdfStatus === "Failed" && <button type="button" className="button secondary" disabled={busy} onClick={() => action("quote-pdf-retry", { quoteId: q._id })}><RefreshCw /> Retry PDF</button>}
+          {s.actor.role === "owner" && ["Rejected", "Changes requested", "Expired"].includes(q.status) &&
+            <button type="button" className="button primary" disabled={busy} onClick={() => openAction("revise")}><Copy /> Create revised quote</button>}
+        </div>
+      </section>}
+      <div className="quote-actions quote-secondary-actions">
+        {s.actor.role === "owner" && ["Requested", "Draft"].includes(q.status) &&
+          <button type="button" className="button secondary" disabled={busy} onClick={() => openAction("return")}>Ask for more information</button>}
+        {canShare && q.status === "Needs information" && <ResubmitButton q={q} busy={busy} run={run} />}
+        {canShare && q.pdfStatus === "Ready" && q.status !== "Approved" &&
+          <a className="button secondary" href={`/api/documents/quote/${encodeURIComponent(q._id)}`} download><Download /> {isPrevious ? "Download previous PDF" : "Download quotation PDF"}</a>}
+        {canShare && q.pdfStatus === "Ready" && !q.snapshot?.pricedPackage &&
+          <a className="button secondary" href={`/api/documents/quote/${encodeURIComponent(q._id)}/package`} download><Download /> Download detailed package</a>}
+        {readyToShare && q.status === "Sent" && <button type="button" className="button secondary" disabled={busy} onClick={() => openAction("share")}><Send /> Record a resend</button>}
+        {s.actor.role === "owner" && !booking?.invoice && !booking?.requiresBookingChange && !q.amendmentRequested &&
+          ["Approved", "Sent", "Accepted"].includes(q.status) &&
+          <button type="button" className="button secondary" disabled={busy} onClick={() => openAction("revise")}><Copy /> Create revised quote</button>}
+      </div>
+      {["share", "decision", "return", "revise"].includes(panel) && <div id="quotation-action-form" className="quote-reply-panel" tabIndex={-1}>
+        <button type="button" className="button secondary" disabled={busy} onClick={() => setPanel(editable ? "editor" : "preview")}>Cancel</button>
+        {panel === "share" && <Share q={q} busy={busy} submit={(data: any) => action("quote-share", data)} />}
+        {panel === "decision" && <Decision key={decisionType} q={q} busy={busy} initialDecision={decisionType}
+          submit={recordReply} />}
+        {panel === "return" && <ReturnInfo q={q} busy={busy} submit={(data: any) => action("quote-return", data)} />}
+        {panel === "revise" && <Revise q={q} busy={busy} submit={(data: any) => action("quote-revise", data)} />}
+      </div>}
       {panel === "editor" && editable && (
         <QuoteEditor
           s={s}
           q={q}
+          documentCustomer={customer?.name}
+          enquiry={enquiry}
           content={content}
           setContent={setContent}
           template={template}
@@ -555,110 +651,21 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
       {panel === "preview" && (
         <QuotePreview
           q={q}
+          proofUrl={editable && !dirty ? `/api/documents/quote/${encodeURIComponent(q._id)}?preview=1` : undefined}
           content={q.snapshot?.content || content}
           customer={customer?.name || q.snapshot?.customer?.name}
+          editSection={editable ? (section: string) => {
+            setPanel("editor");
+            window.setTimeout(() => {
+              const target = document.getElementById(`quote-document-${section}`) || document.getElementById(`quote-${section}`);
+              const settings = target?.closest("details");
+              if (settings) settings.open = true;
+              target?.scrollIntoView({ block: "start" });
+            }, 0);
+          } : undefined}
         />
       )}{" "}
-      {panel === "share" && (
-        <Share
-          q={q}
-          busy={busy}
-          submit={(data: any) => action("quote-share", data)}
-        />
-      )}{" "}
-      {panel === "decision" && (
-        <Decision
-          key={decisionType}
-          q={q}
-          busy={busy}
-          initialDecision={decisionType}
-          submit={(data: any) => action("quote-decision", data)}
-        />
-      )}{" "}
-      {panel === "return" && (
-        <ReturnInfo
-          q={q}
-          busy={busy}
-          submit={(data: any) => action("quote-return", data)}
-        />
-      )}{" "}
-      {panel === "revise" && (
-        <Revise
-          q={q}
-          busy={busy}
-          submit={(data: any) => action("quote-revise", data)}
-        />
-      )}
-      <div className="quote-actions">
-        {s.actor.role === "owner" &&
-          ["Requested", "Draft"].includes(q.status) && (
-            <button
-              className="button secondary"
-              onClick={() => setPanel("return")}
-            >
-              Return for information
-            </button>
-          )}
-        {canShare && q.status === "Needs information" && (
-          <ResubmitButton q={q} busy={busy} run={run} />
-        )}{" "}
-        {canShare && q.pdfStatus === "Ready" && (
-          <a
-            className="button secondary"
-            href={`/api/documents/quote/${encodeURIComponent(q._id)}`}
-            download
-          >
-            <Download /> Download quotation
-          </a>
-        )}
-        {canShare && q.pdfStatus === "Ready" && (
-          <a className="button secondary" href={`/api/documents/quote/${encodeURIComponent(q._id)}/package`} download>
-            <Download /> Download detailed package
-          </a>
-        )}
-        {s.actor.role === "owner" && q.pdfStatus === "Failed" && (
-          <button
-            className="button secondary"
-            disabled={busy}
-            onClick={() => action("quote-pdf-retry", { quoteId: q._id })}
-          >
-            <RefreshCw /> Retry PDF
-          </button>
-        )}
-        {canShare && ["Approved", "Sent"].includes(q.status) && q.pdfStatus === "Ready" && (
-          <button className="button primary" onClick={() => setPanel("share")}>
-            <Send /> Record sharing
-          </button>
-        )}
-        {canShare && q.status === "Sent" && (
-          <button
-            className="button primary"
-            onClick={() => { setDecisionType("Accepted"); setPanel("decision"); }}
-          >
-            <Check /> Record customer reply
-          </button>
-        )}
-        {canShare && q.status === "Sent" && <button className="button secondary" onClick={() => { setDecisionType("Changes requested"); setPanel("decision"); }}>
-          <FilePenLine /> Customer asked for changes
-        </button>}
-        {s.actor.role === "owner" &&
-          [
-            "Approved",
-            "Sent",
-            "Accepted",
-            "Rejected",
-            "Changes requested",
-            "Expired",
-            "Superseded",
-          ].includes(q.status) && (
-            <button
-              className="button secondary"
-              onClick={() => setPanel("revise")}
-            >
-              <Copy /> Create revised quote
-            </button>
-          )}
-      </div>
+
     </>
   );
 }
@@ -666,6 +673,8 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
 function QuoteEditor({
   s,
   q,
+  documentCustomer,
+  enquiry,
   content,
   setContent,
   template,
@@ -677,11 +686,119 @@ function QuoteEditor({
   templateMode = false,
 }: any) {
   const [templateName, setTemplateName] = useState("");
-  const [replaceTemplate, setReplaceTemplate] = useState(false);
+  const selectedTemplate = s.quoteTemplates?.find((item: Row) => item._id === template && item.active);
+  const templateDestination = String(selectedTemplate?.destination || "").trim();
+  const savedDestination = String(q.content?.destinations || "").trim();
+  const changesDestination = Boolean(savedDestination && templateDestination &&
+    savedDestination.toLowerCase() !== templateDestination.toLowerCase());
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [coverError, setCoverError] = useState("");
+  const [setupOpen, setSetupOpen] = useState(!content.itinerary.length && !content.stays.length && !content.transport.length);
+  const [setup, setSetup] = useState({
+    days: String(content.tripDays ?? (content.itinerary.length || "")),
+    nights: String(content.tripNights ?? ""),
+    stays: String(content.stays.length || ""),
+    transfers: String(content.transport.length || ""),
+    activities: content.services.includes("Activities"),
+  });
+  const [setupError, setSetupError] = useState("");
+
+  async function uploadCover(file: File) {
+    setCoverError("");
+    setUploadingCover(true);
+    try {
+      if (file.size > 20_000_000) throw new Error("Choose an image under 20 MB.");
+      const decoded = await createImageBitmap(file).catch(() => {
+        throw new Error("This photo format could not be opened. Try a JPEG or PNG.");
+      });
+      const canvas = document.createElement("canvas");
+      try {
+        const scale = Math.min(1, 1600 / Math.max(decoded.width, decoded.height));
+        canvas.width = Math.max(1, Math.round(decoded.width * scale));
+        canvas.height = Math.max(1, Math.round(decoded.height * scale));
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("This device could not prepare the photo.");
+        context.fillStyle = "#fff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(decoded, 0, 0, canvas.width, canvas.height);
+      } finally {
+        decoded.close();
+      }
+      const photo = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.80));
+      if (!photo) throw new Error("This device could not prepare the photo.");
+      const form = new FormData();
+      form.set("photo", photo, "cover.jpg");
+      const response = await fetch(coverUrl(q._id), { method: "POST", body: form });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not upload the cover.");
+      setContent((current: any) => ({ ...current, coverId: result.coverId }));
+    } catch (error) {
+      setCoverError(error instanceof Error ? error.message : "Could not upload the cover.");
+    } finally {
+      setUploadingCover(false);
+    }
+  }
   const canApprove = !templateMode && s.actor.role === "owner" && q.status === "Draft";
   const parsed = canApprove ? quoteContentSchema.safeParse(content) : null;
+  const multiplePrices = content.options.length > 1;
   const readiness = parsed?.success ? quoteApprovalIssues(parsed.data) : [];
-  const hasPackageWork = ["itinerary", "stays", "transport", "options", "optionalExtras", "inclusions", "exclusions"].some((key) => content[key]?.length);
+  const suggestedServices = suggestedQuoteServices(enquiry?.services);
+  const enquiryDetails = [
+    ["Requested services", enquiry?.services],
+    ["Who arranges it", enquiry?.serviceResponsibility],
+    ["Hotel preference", enquiry?.hotelPreference],
+    ["Rooms", enquiry?.rooms],
+    ["Pickup", enquiry?.pickup],
+    ["Drop-off", enquiry?.dropoff],
+    ["Special requests", enquiry?.specialRequirements],
+  ].filter(([, value]) => value);
+  const emptyDay = (day: number) => ({
+    id: uid(), day, date: "", title: "", city: "", activities: "", transfers: "", stay: "", meals: "", notes: "",
+  });
+  const emptyStay = () => ({ id: uid(), optionId: "", city: "", property: "", checkIn: "", checkOut: "",
+    roomType: "", rooms: 1, occupancy: "", mealPlan: "", extraBed: "", notes: "" });
+  const emptyLeg = (index: number) => ({ id: uid(), optionId: "", mode: "Car", responsibility: "Agency arranged",
+    from: index === 0 ? enquiry?.pickup || "" : "", to: index === 0 ? enquiry?.dropoff || "" : "",
+    date: "", time: "", timeZone: "", provider: "", reference: "", passengers: "", details: "", chargeIncluded: true });
+  const nextDay = Math.max(0, ...content.itinerary.map((day: any) => day.day)) + 1;
+  const canAddDay = nextDay <= (content.tripDays || 120) && content.itinerary.length < 120;
+  const confirmTemplateReplacement = hasPackageWork(content) || hasPackageWork(q.content);
+  function createPackage() {
+    const { days, nights, stays, transfers } = setup;
+    const isCount = (value: string, min: number, max: number) =>
+      /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max;
+    if (!isCount(days, 1, 120) || !isCount(nights, 0, 365) ||
+        (stays !== "" && !isCount(stays, 0, 100)) || (transfers !== "" && !isCount(transfers, 0, 100))) {
+      setSetupError("Enter whole numbers for days, nights, stays and transfers. Days must be at least 1.");
+      return;
+    }
+    const keptDays = content.itinerary.filter((day: { day: number }) => day.day <= Number(days));
+    const keptStays = content.stays.slice(0, Number(stays));
+    const keptTransfers = content.transport.slice(0, Number(transfers));
+    const removingSections = keptDays.length !== content.itinerary.length ||
+      keptStays.length !== content.stays.length || keptTransfers.length !== content.transport.length;
+    if (removingSections && !window.confirm("This removes the extra days, stays or transfers and the details entered in them. Continue?")) return;
+    const existingDays = new Set(keptDays.map((day: { day: number }) => day.day));
+    const newDays = Array.from({ length: Number(days) }, (_, index) => index + 1)
+      .filter(day => !existingDays.has(day)).map(emptyDay);
+    const services = new Set(content.services);
+    if (Number(stays)) services.add("Accommodation");
+    if (Number(transfers) > content.transport.length) services.add("Car / transfer");
+    if (setup.activities) services.add("Activities");
+    setContent({
+      ...content,
+      tripDays: Number(days),
+      tripNights: Number(nights),
+      services: [...services],
+      itinerary: [...keptDays, ...newDays].sort((left, right) => left.day - right.day),
+      stays: [...keptStays, ...Array.from({ length: Number(stays) - keptStays.length }, emptyStay)],
+      transport: [...keptTransfers, ...Array.from({ length: Number(transfers) - keptTransfers.length }, (_, index) =>
+        emptyLeg(keptTransfers.length + index))],
+    });
+    setSetupError("");
+    setSetupOpen(false);
+    window.requestAnimationFrame(() => document.getElementById("quote-document-itinerary")?.scrollIntoView({ block: "start" }));
+  }
   const upd = (key: string, value: any) =>
     setContent({ ...content, [key]: value });
   const add = (key: string, value: any) => upd(key, [...content[key], value]);
@@ -699,14 +816,57 @@ function QuoteEditor({
     );
   return (
     <div className="quote-editor">
-      {canApprove && (readiness.length > 0 || parsed?.success === false) && (
+      {canApprove && (readiness.length > 0 || multiplePrices || parsed?.success === false) && (
         <aside className="warning-box quote-approval-checklist" aria-label="Approval checklist">
           <b>Before approving this quotation</b>
+          {multiplePrices && <p><a href="#quote-document-pricing">Package price</a> · Enter one total to replace the old options.</p>}
           {readiness.length > 0 ? <ul>{readiness.map((issue) => (
-            <li key={issue.message}><a href={`#quote-${issue.section}`}>{issue.message}</a></li>
-          ))}</ul> : <p>{parsed?.error?.issues[0]?.message || "Review the draft fields."}</p>}
+            <li key={issue.message}><a href={`#quote-${issue.section}`} onClick={() => {
+              const settings = document.getElementById(`quote-${issue.section}`)?.closest("details");
+              if (settings) settings.open = true;
+            }}>{issue.message}</a></li>
+          ))}</ul> : <p>{parsed?.error?.issues.map(issue => `${issue.path[0] === "coverId" ? "Cover photo" : issue.path.map(part => typeof part === "number" ? String(part + 1) : String(part)).join(" → ")}: ${issue.message}`).join(" · ") || ""}</p>}
         </aside>
       )}
+      {enquiryDetails.length > 0 && <details className="editor-section quote-enquiry-summary">
+        <summary>From enquiry</summary>
+        <dl>{enquiryDetails.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        {suggestedServices.some(service => !content.services.includes(service)) && <button type="button" className="button secondary"
+          onClick={() => upd("services", [...new Set([...content.services, ...suggestedServices])])}>Use suggested services</button>}
+      </details>}
+      <section className="editor-section quote-package-setup">
+        <div className="editor-title"><div>
+          <b>Set up the package</b>
+          <small>Create the editable itinerary, stay and transfer sections together.</small>
+        </div>
+        {!setupOpen && <button type="button" className="button secondary" onClick={() => {
+          setSetup({
+            days: String(content.tripDays ?? (nextDay > 1 ? nextDay - 1 : "")),
+            nights: String(content.tripNights ?? ""), stays: String(content.stays.length),
+            transfers: String(content.transport.length), activities: content.services.includes("Activities"),
+          });
+          setSetupOpen(true);
+        }}>Change package structure</button>}
+        </div>
+        {setupOpen && <>
+          <div className="form-grid">
+            <Field label="Trip days (required)" type="number" min={1} max={120} value={setup.days}
+              set={(value: string) => setSetup({ ...setup, days: value })} />
+            <Field label="Trip nights (required)" type="number" min={0} max={365} value={setup.nights}
+              set={(value: string) => setSetup({ ...setup, nights: value })} />
+            <Field label="Number of stays" type="number" min={0} max={100} value={setup.stays} placeholder="0"
+              set={(value: string) => setSetup({ ...setup, stays: value })} />
+            <Field label="Number of transfers" type="number" min={0} max={100} value={setup.transfers} placeholder="0"
+              set={(value: string) => setSetup({ ...setup, transfers: value })} />
+          </div>
+          <label className="check">
+            <input type="checkbox" checked={setup.activities} onChange={event => setSetup({ ...setup, activities: event.target.checked })} />
+            Include activities
+          </label>
+          {setupError && <p className="form-error" role="alert">{setupError}</p>}
+          <button type="button" className="button primary" onClick={createPackage}>Create package</button>
+        </>}
+      </section>
       {!templateMode && <section className="editor-section">
         <div className="editor-title">
           <div>
@@ -720,7 +880,7 @@ function QuoteEditor({
           <select
             value={template}
             aria-label="Package template"
-            onChange={(e) => { setTemplate(e.target.value); setReplaceTemplate(false); }}
+            onChange={e => setTemplate(e.target.value)}
           >
             <option value="">Choose a template</option>
             {s.quoteTemplates
@@ -733,15 +893,20 @@ function QuoteEditor({
           </select>
           <button
             className="button secondary"
-            disabled={!template || busy || (hasPackageWork && !replaceTemplate)}
-            onClick={() =>
-              action("quote-template-apply", {
-                quoteId: q._id,
-                version: q.version,
-                templateId: template,
-                replace: replaceTemplate,
-              })
-            }
+            disabled={!selectedTemplate || busy || uploadingCover}
+            onClick={() => {
+              const changes = [
+                changesDestination && `Change the quotation destination from ${savedDestination} to ${templateDestination}. The original enquiry will keep its destination.`,
+                confirmTemplateReplacement && "Replace the current quotation's hotels, itinerary, transport, pricing and terms.",
+                dirty && "Unsaved edits will be discarded. Cancel and save the draft first if you want to keep its saved trip details.",
+              ].filter(Boolean);
+              if (changes.length && !window.confirm(changes.join("\n\n") + "\n\nUse this template?")) return;
+              void action("quote-template-apply", {
+                quoteId: q._id, version: q.version, templateId: template,
+                replace: confirmTemplateReplacement,
+                ...(changesDestination ? { confirmDestination: templateDestination } : {}),
+              });
+            }}
           >
             Use template
           </button>
@@ -770,8 +935,29 @@ function QuoteEditor({
             Save as template
           </button></>}
         </div>
-        {hasPackageWork && template && <label className="check"><input type="checkbox" checked={replaceTemplate} onChange={(event) => setReplaceTemplate(event.target.checked)} /> Replace the current package sections</label>}
+        {changesDestination && <p className="form-help">This template is for {templateDestination}. Applying it will change the quotation destination after you confirm.</p>}
         {s.actor.role === "owner" && <small>Before saving a template, remove any customer names or private information from free-text fields.</small>}
+      </section>}
+      {(!setupOpen || confirmTemplateReplacement) && <QuotePreview q={q} content={content} customer={documentCustomer}
+        updateContent={setContent} templateMode={templateMode}
+        proofUrl={!templateMode && !dirty ? `/api/documents/quote/${encodeURIComponent(q._id)}?preview=1` : undefined} />}
+      <details className="quote-advanced"><summary>Additional package settings</summary>
+      {!templateMode && <section className="editor-section">
+        <div className="editor-title"><div><b>Cover photo</b><small>Optional. Choose one photo from this device.</small></div></div>
+        {content.coverId && <Image src={coverUrl(q._id, content.coverId)} alt="Quotation cover"
+          unoptimized width={480} height={270} className="quote-cover-thumb" />}
+        <label className="field">
+          <span>{content.coverId ? "Replace photo" : "Choose photo"}</span>
+          <input type="file" accept="image/*" disabled={busy || uploadingCover} onChange={event => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void uploadCover(file);
+          }} />
+        </label>
+        {uploadingCover && <p role="status">Uploading photo…</p>}
+        {coverError && <p className="form-error" role="alert">{coverError}</p>}
+        {content.coverId && <button type="button" className="button secondary" disabled={busy || uploadingCover}
+          onClick={() => upd("coverId", "")}>Remove photo</button>}
       </section>}
       <section className="editor-section" id="quote-overview">
         <SectionTitle n="01" title="Package overview" />
@@ -788,10 +974,10 @@ function QuoteEditor({
             set={(v: string) => upd("destinations", v)}
           />
           {!templateMode && <><Select
-            label="Date scope"
+            label="Travel dates (optional)"
             value={content.dateScope}
             set={(v: string) => upd("dateScope", v)}
-            options={["Exact", "Indicative"]}
+            options={[["Indicative", "Flexible or not decided"], ["Exact", "Exact dates"]]}
           />
           {content.dateScope === "Exact" ? (
             <>
@@ -810,7 +996,7 @@ function QuoteEditor({
             </>
           ) : (
             <Field
-              label="Indicative dates"
+              label="Date preference (optional)"
               value={content.dateLabel}
               set={(v: string) => upd("dateLabel", v)}
               span
@@ -862,90 +1048,53 @@ function QuoteEditor({
           ))}
         </div>
       </section>
-      <section className="editor-section">
+      <section className="editor-section" id="quote-itinerary">
         <SectionTitle
           n="02"
           title="Day-wise itinerary"
           action={
             <button
               className="text-button"
+              disabled={!canAddDay}
               onClick={() =>
-                add("itinerary", {
-                  id: uid(),
-                  day: content.itinerary.length + 1,
-                  date: "",
-                  title: "",
-                  city: "",
-                  activities: "",
-                  transfers: "",
-                  stay: "",
-                  meals: "",
-                  notes: "",
-                })
+                add("itinerary", emptyDay(nextDay))
               }
             >
               <Plus /> Add day
             </button>
           }
         />
-        {content.itinerary.map((x: any, i: number) => (
-          <ArrayCard
-            key={x.id}
-            title={`Day ${x.day}`}
-            remove={() => remove("itinerary", i)}
-          >
-            <Field
-              label="Day"
-              type="number"
-              value={x.day}
-              set={(v: string) => change("itinerary", i, "day", Number(v))}
-            />
-            {!templateMode && <Field
-              label="Date"
-              type="date"
-              value={x.date}
-              set={(v: string) => change("itinerary", i, "date", v)}
-            />}
-            <Field
-              label="Title"
-              value={x.title}
-              set={(v: string) => change("itinerary", i, "title", v)}
-            />
-            <Field
-              label="City"
-              value={x.city}
-              set={(v: string) => change("itinerary", i, "city", v)}
-            />
-            <Field
-              label="Activities"
-              value={x.activities}
-              set={(v: string) => change("itinerary", i, "activities", v)}
-              area
-              span
-            />
-            <Field
-              label="Transfers"
-              value={x.transfers}
-              set={(v: string) => change("itinerary", i, "transfers", v)}
-            />
-            <Field
-              label="Stay"
-              value={x.stay}
-              set={(v: string) => change("itinerary", i, "stay", v)}
-            />
-            <Field
-              label="Meals"
-              value={x.meals}
-              set={(v: string) => change("itinerary", i, "meals", v)}
-            />
-            <Field
-              label="Notes"
-              value={x.notes}
-              set={(v: string) => change("itinerary", i, "notes", v)}
-              span
-            />
-          </ArrayCard>
-        ))}
+        {content.itinerary.length > 0 && <table className="quote-day-table" aria-label="Editable day-by-day itinerary">
+          <thead><tr><th>Day and place</th><th>Schedule</th><th>Programme</th><th>Stay, meals and notes</th></tr></thead>
+          <tbody>{content.itinerary.map((day: any, index: number) => {
+            const update = (field: string, value: string | number) => change("itinerary", index, field, value);
+            return <tr key={day.id}>
+              <td>
+                <Field label="Day number" type="number" min={1} max={120} value={day.day} set={(v: string) => update("day", Number(v))} />
+                <Field label="Place" value={day.city} set={(v: string) => update("city", v)} />
+                {!templateMode && <Field label="Date (optional)" type="date" value={day.date} set={(v: string) => update("date", v)} />}
+                <div className="quote-day-actions">
+                  {canAddDay && <button type="button" className="text-button" onClick={() => add("itinerary", { ...day, id: uid(), date: "", day: nextDay })}>Duplicate</button>}
+                  <button type="button" className="text-button" onClick={() => remove("itinerary", index)} aria-label={`Remove Day ${day.day}`}>Remove</button>
+                </div>
+              </td>
+              <td>
+                <Field label="Pickup or time window" value={day.pickupWindow} set={(v: string) => update("pickupWindow", v)} />
+                <Field label="Duration" value={day.duration} set={(v: string) => update("duration", v)} />
+                <Field label="Transfers" value={day.transfers} set={(v: string) => update("transfers", v)} />
+              </td>
+              <td>
+                <Field label="Title" value={day.title} set={(v: string) => update("title", v)} />
+                <Field label="Activities" area format value={day.activities} set={(v: string) => update("activities", v)} />
+              </td>
+              <td>
+                <Field label="Stay" value={day.stay} set={(v: string) => update("stay", v)} />
+                <Field label="Meals" value={day.meals} set={(v: string) => update("meals", v)} />
+                <Field label="Day notes" area format value={day.notes} set={(v: string) => update("notes", v)} />
+              </td>
+            </tr>;
+          })}</tbody>
+        </table>}
         {!content.itinerary.length && (
           <MiniEmpty text="Add days only when a day-wise plan is useful. Hotel-only quotes can remain simple." />
         )}
@@ -958,20 +1107,7 @@ function QuoteEditor({
             <button
               className="text-button"
               onClick={() =>
-                add("stays", {
-                  id: uid(),
-                  optionId: "",
-                  city: "",
-                  property: "",
-                  checkIn: "",
-                  checkOut: "",
-                  roomType: "",
-                  rooms: 1,
-                  occupancy: "",
-                  mealPlan: "",
-                  extraBed: "",
-                  notes: "",
-                })
+                add("stays", emptyStay())
               }
             >
               <Plus /> Add stay
@@ -995,17 +1131,19 @@ function QuoteEditor({
               set={(v: string) => change("stays", i, "property", v)}
             />
             {!templateMode && <><Field
-              label="Check-in date"
+              label="Check-in date (if known)"
               type="date"
               value={x.checkIn}
               set={(v: string) => change("stays", i, "checkIn", v)}
             />
             <Field
-              label="Check-out date"
+              label="Check-out date (if known)"
               type="date"
               value={x.checkOut}
               set={(v: string) => change("stays", i, "checkOut", v)}
             /></>}
+            <Field label="Nights" type="number" min={0} max={365} value={x.nights}
+              set={(v: string) => change("stays", i, "nights", v ? Number(v) : undefined)} />
             <Field
               label="Room category"
               value={x.roomType}
@@ -1037,7 +1175,7 @@ function QuoteEditor({
               ]}
             />
             <Field label="Extra bed" value={x.extraBed} set={(v: string) => change("stays", i, "extraBed", v)} />
-            <Field label="Stay notes" value={x.notes} set={(v: string) => change("stays", i, "notes", v)} span />
+            <Field label="Stay notes, benefits and restrictions" area format value={x.notes} set={(v: string) => change("stays", i, "notes", v)} span />
           </ArrayCard>
         ))}
       </section>
@@ -1049,22 +1187,7 @@ function QuoteEditor({
             <button
               className="text-button"
               onClick={() =>
-                add("transport", {
-                  id: uid(),
-                  optionId: "",
-                  mode: "Car",
-                  responsibility: "Agency arranged",
-                  from: "",
-                  to: "",
-                  date: "",
-                  time: "",
-                  timeZone: "Asia/Kolkata",
-                  provider: "",
-                  reference: "",
-                  passengers: "",
-                  details: "",
-                  chargeIncluded: true,
-                })
+                add("transport", emptyLeg(content.transport.length))
               }
             >
               <Plus /> Add leg
@@ -1139,6 +1262,8 @@ function QuoteEditor({
               value={x.timeZone}
               set={(v: string) => change("transport", i, "timeZone", v)}
             />
+            <Field label="Vehicle and transfer type" value={x.vehicle} placeholder="e.g. Private SUV"
+              set={(v: string) => change("transport", i, "vehicle", v)} />
             <Field
               label="Provider"
               value={x.provider}
@@ -1171,129 +1296,22 @@ function QuoteEditor({
         ))}
       </section>
       <section className="editor-section" id="quote-pricing">
-        <SectionTitle
-          n="05"
-          title="Package options and pricing"
-          action={
-            <button
-              className="text-button"
-              onClick={() =>
-                add("options", {
-                  id: uid(),
-                  name: `Option ${content.options.length + 1}`,
-                  description: "",
-                  hotel: "",
-                  mealPlan: "",
-                  priceBasis: "Total package",
-                  quantity: 1,
-                  unitPrice: "0",
-                  discount: "0",
-                  taxLabel: "",
-                  taxAmount: "0",
-                  internalCost: "0",
-                  notes: "",
-                })
-              }
-            >
-              <Plus /> Add option
-            </button>
-          }
-        />
-        {content.options.map((x: any, i: number) => (
-            <ArrayCard
-              key={x.id}
-              title={`${x.name} · ${optionPrice(x, content.currency)}`}
-              remove={() => remove("options", i)}
-            >
-              <Field
-                label="Option name"
-                value={x.name}
-                set={(v: string) => change("options", i, "name", v)}
-              />
-              <Select
-                label="Price basis"
-                value={x.priceBasis}
-                set={(v: string) => change("options", i, "priceBasis", v)}
-                options={["Total package", "Per person", "Per couple"]}
-              />
-              <Field
-                label="Quantity"
-                type="number"
-                step="0.01"
-                value={x.quantity}
-                set={(v: string) => change("options", i, "quantity", Number(v))}
-              />
-              <Field
-                label="Unit selling price"
-                type="number"
-                step="0.01"
-                value={x.unitPrice}
-                set={(v: string) => change("options", i, "unitPrice", v)}
-              />
-              <Field
-                label="Discount"
-                type="number"
-                step="0.01"
-                value={x.discount}
-                set={(v: string) => change("options", i, "discount", v)}
-              />
-              <Field
-                label="Tax label"
-                value={x.taxLabel}
-                set={(v: string) => change("options", i, "taxLabel", v)}
-                placeholder="Only approved tax wording"
-              />
-              <Field
-                label="Tax amount"
-                type="number"
-                step="0.01"
-                value={x.taxAmount}
-                set={(v: string) => change("options", i, "taxAmount", v)}
-              />
-              {s.actor.role === "owner" && <Field
-                label="Internal supplier cost"
-                type="number"
-                step="0.01"
-                value={x.internalCost}
-                set={(v: string) => change("options", i, "internalCost", v)}
-              />}
-              <Field
-                label="Hotel alternative"
-                value={x.hotel}
-                set={(v: string) => change("options", i, "hotel", v)}
-              />
-              <Field
-                label="Meal plan"
-                value={x.mealPlan}
-                set={(v: string) => change("options", i, "mealPlan", v)}
-              />
-              <Field
-                label="Customer description"
-                value={x.description}
-                set={(v: string) => change("options", i, "description", v)}
-                area
-                span
-              />
-              <Field
-                label="Owner notes"
-                value={x.notes}
-                set={(v: string) => change("options", i, "notes", v)}
-                span
-              />
-            </ArrayCard>
-        ))}
-        <div className="price-total">
-          {content.options.length === 1
-            ? <><span>Option total</span><b>{optionPrice(content.options[0], content.currency)}</b></>
-            : <span>{content.options.length ? "Each option is priced separately." : "Add a priced option before approving."}</span>}
-          <small>
-            Internal costs and margin never appear in the customer PDF or Sales
-            response.
-          </small>
-        </div>
+        <SectionTitle n="05" title="Package price settings" />
+        {!templateMode && s.actor.role === "owner" && <label className="check">
+          <input type="checkbox" checked={content.showPrices !== false} onChange={event => upd("showPrices", event.target.checked)} />
+          <span>Show price in the customer PDF</span>
+        </label>}
       </section>
       <section className="editor-section" id="quote-terms">
-        <SectionTitle n="06" title="Inclusions and terms" />
+        <SectionTitle n="06" title="Inclusions and terms" action={
+          <button type="button" className="text-button" onClick={() => setContent({
+            ...content,
+            inclusions: content.inclusions.length ? content.inclusions : starterQuoteTerms.inclusions,
+            exclusions: content.exclusions.length ? content.exclusions : starterQuoteTerms.exclusions,
+            cancellationTerms: content.cancellationTerms || starterQuoteTerms.cancellationTerms,
+          })}>Fill empty terms</button>
+        } />
+        <p>Review and edit the starter terms to match this trip.</p>
         <div className="form-grid">
           <Field
             label="Inclusions (one per line)"
@@ -1314,20 +1332,26 @@ function QuoteEditor({
             set={(v: string) => upd("currency", v.toUpperCase())}
           />
           {!templateMode && <Field
-            label="Quotation valid until"
+            label="Valid until (optional)"
             type="date"
             value={content.validUntil}
             set={(v: string) => upd("validUntil", v)}
           />}
           <Field
             label="Cancellation terms"
+            format
             value={content.cancellationTerms}
             set={(v: string) => upd("cancellationTerms", v)}
             area
             span
           />
+          <Field label="Vehicle and luggage conditions" area value={content.luggageNotes}
+            set={(v: string) => upd("luggageNotes", v)} />
+          <Field label="Fees paid locally" area value={content.localFees}
+            set={(v: string) => upd("localFees", v)} />
           {!templateMode && <Field
             label="Customer-facing notes"
+            format
             value={content.customerNotes}
             set={(v: string) => upd("customerNotes", v)}
             area
@@ -1340,17 +1364,18 @@ function QuoteEditor({
           />}
         </div>
       </section>
+      </details>
       <div className="sticky-save">
         <span>
-          {templateMode ? "Dates and traveller counts are added on each quotation." : dirty ? "Save your changes before approving." : "Save the draft before sending it for approval."}
+          {templateMode ? "Dates and traveller counts are added on each quotation." : dirty ? "Save your changes before approving." : "The Owner can review the saved draft."}
         </span>
-        <button className="button secondary" disabled={busy} onClick={save}>
+        <button className="button secondary" disabled={busy || uploadingCover} onClick={save}>
           {templateMode ? "Save package template" : "Save draft"}
         </button>
         {canApprove && (
           <button
             className="button primary"
-            disabled={busy || dirty || !parsed?.success || readiness.length > 0}
+            disabled={busy || uploadingCover || dirty || multiplePrices || !parsed?.success || readiness.length > 0}
             onClick={() =>
               action("quote-approve", { quoteId: q._id, version: q.version })
             }
@@ -1363,95 +1388,251 @@ function QuoteEditor({
   );
 }
 
-function QuotePreview({ q, content: rawContent, customer }: any) {
-  const content = packageDocument(rawContent);
+function coverUrl(quoteId: string, coverId?: string) {
+  return `/api/documents/quote/${encodeURIComponent(quoteId)}/cover${coverId ? `?cover=${encodeURIComponent(coverId)}` : ""}`;
+}
+
+function FormattedQuoteText({ value }: { value: string }) {
+  const text = (node: ReturnType<typeof quoteTextDocument>) => (node.content || []).map((run, index) =>
+    <span key={index} className={run.marks?.map(mark => `quote-mark-${mark.type}`).join(" ")}>{run.text}</span>);
+  return <div className="quote-formatted-text">{quoteTextDocument(value).content?.map((block, index) => {
+    if (block.type === "bulletList" || block.type === "orderedList") {
+      const List = block.type === "bulletList" ? "ul" : "ol";
+      return <List key={index} start={block.type === "orderedList" ? Number(block.attrs?.start || 1) : undefined}>
+        {block.content?.map((item, row) => <li key={row}>{item.content?.map(text)}</li>)}
+      </List>;
+    }
+    return <div key={index}>{text(block)}</div>;
+  })}</div>;
+}
+
+type InlineQuoteField = {
+  label: string;
+  value: unknown;
+  set: (value: string) => void;
+  type?: "date" | "number" | "text" | "rich";
+  fallback?: string;
+};
+
+function QuotePreview({ q, content: rawContent, customer, editSection, proofUrl, updateContent, templateMode }: any) {
+  const [activeField, setActiveField] = useState<string | null>(null);
+  const [input, setInput] = useState("");
+  const editable = Boolean(updateContent);
+  function inline(id: string, { label, value, set, type = "text", fallback }: InlineQuoteField) {
+    const text = String(value ?? "");
+    if (!editable) return type === "rich" ? <FormattedQuoteText value={text} /> : text || fallback;
+    if (activeField === id && type === "rich") return <QuoteInlineEditor key={id} label={label} value={text} change={set} done={() => setActiveField(null)} />;
+    if (activeField === id) return <input className="quote-inline-input" autoFocus aria-label={label} type={type} step={type === "number" ? "any" : undefined}
+      value={input} onChange={event => setInput(event.target.value)}
+      onBlur={() => { if (input !== text) set(input); setActiveField(null); }}
+      onKeyDown={event => {
+        if (event.key === "Enter") event.currentTarget.blur();
+        if (event.key === "Escape") { event.preventDefault(); setActiveField(null); }
+      }} />;
+    const startEditing = () => { setInput(text); setActiveField(id); };
+    if (type === "rich" && text) return <div className="quote-inline-prose quote-inline-value" role="button"
+      tabIndex={0} aria-label={`Edit ${label}`} onClick={startEditing}
+      onKeyDown={event => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); startEditing(); }
+      }}>
+      <FormattedQuoteText value={text} />
+    </div>;
+    return <div className="quote-inline-wrap">
+      <button className={`quote-inline-value${text ? "" : " quote-inline-empty"}`} type="button" aria-label={`Edit ${label}`} onClick={startEditing}>
+        {type === "date" && text ? packageDate(text) : text || fallback || `Add ${label.toLowerCase()}`}
+      </button>
+    </div>;
+  }
+  function saveValue(key: string, current: unknown, value: string) {
+    updateContent((previous: any) => ({ ...previous, [key]: typeof current === "number" ? Number(value) : value }));
+  }
+  function top(key: string, label: string, type?: InlineQuoteField["type"]) {
+    return inline(key, { label, value: rawContent[key], type, set: value => saveValue(key, rawContent[key], value) });
+  }
+  function cell(group: string, row: Row, key: string, label: string, type?: InlineQuoteField["type"]) {
+    return inline(`${group}-${row.id}-${key}`, { label, value: row[key], type,
+      set: value => updateContent((previous: any) => ({
+        ...previous, [group]: previous[group].map((entry: Row) => entry.id === row.id
+          ? { ...entry, [key]: type === "number" ? (value === "" && key === "nights" ? undefined : Number(value)) : value }
+          : entry),
+      })),
+    });
+  }
+  const normalized = editable ? quoteContentSchema.safeParse(rawContent) : undefined;
+  const content = packageDocument(normalized?.success ? normalized.data : rawContent, !q.snapshot || q.snapshot.pricedPackage === true);
+  type SectionPosition = NonNullable<ReturnType<typeof quoteContentSchema.parse>["customSections"]>[number]["after"];
+  const hidden = (key: string) => (rawContent.hiddenSections || []).includes(key);
+  function optionalSection(key: string, title: string, body: React.ReactNode) {
+    if (!editable) return body;
+    const isHidden = hidden(key);
+    return <div className="quote-optional-section">
+      {!isHidden && <><strong>{title}</strong>{body}</>}
+      <button type="button" className="text-button" onClick={() => updateContent((previous: any) => ({
+        ...previous, hiddenSections: isHidden ? previous.hiddenSections.filter((item: string) => item !== key) : [...(previous.hiddenSections || []), key],
+      }))}>{isHidden ? `Restore ${title.toLowerCase()}` : `Remove ${title.toLowerCase()}`}</button>
+    </div>;
+  }
+  function extraSections(after: SectionPosition) {
+    const sections = editable ? rawContent.customSections || [] : content.customSections;
+    return <div className="quote-extra-sections">
+      {sections.filter((item: any) => item.after === after && (editable || item.title && item.body)).map((section: Row) =>
+        <section className="preview-section quote-note-box" key={section.id}>
+          <h3>{editable ? cell("customSections", section, "title", "Section title") : section.title}</h3>
+          {editable ? cell("customSections", section, "body", "Notes", "rich") : <FormattedQuoteText value={section.body} />}
+          {editable && <button type="button" className="text-button" onClick={() => {
+            if (section.body && !window.confirm("Delete this section and its notes?")) return;
+            updateContent((previous: any) => ({ ...previous, customSections: previous.customSections.filter((item: Row) => item.id !== section.id) }));
+          }}>Delete section</button>}
+        </section>)}
+      {editable && (rawContent.customSections?.length || 0) < 30 && <button type="button" className="text-button quote-add-section"
+        onClick={() => updateContent((previous: any) => ({ ...previous, customSections: [...(previous.customSections || []),
+          { id: uid(), title: "", body: "", after }] }))}>+ Add section here</button>}
+    </div>;
+  }
   const optionNames = new Map<string, string>(content.options.map((option: any) => [option.id, option.name]));
   const travel = content.dateScope === "Exact"
     ? [packageDate(content.startDate), packageDate(content.endDate)].filter(Boolean).join(" – ")
     : content.dateLabel;
   const facts = [
     ["Prepared for", customer],
+    ["Package reference", packageReference(q.quoteNumber)],
     ["Destination", content.destinations],
+    ["Duration", [content.tripDays && `${content.tripDays} days`, content.tripNights != null && `${content.tripNights} nights`].filter(Boolean).join(" / ")],
     ["Travel dates", travel || "To be confirmed"],
     ["Travellers", [content.adults > 0 && `${content.adults} ${content.adults === 1 ? "adult" : "adults"}`, content.childrenAges && `Children: ${content.childrenAges}`, content.infants > 0 && `${content.infants} ${content.infants === 1 ? "infant" : "infants"}`].filter(Boolean).join(" · ") || "To be confirmed"],
     ["Valid until", packageDate(content.validUntil)],
   ].filter(([, value]) => Boolean(value));
   return (
-    <article className="quote-preview package-preview">
+    <article className={`quote-preview package-preview${editable ? " quote-document-edit" : ""}`}>
+      <div className="quote-document-letterhead">
+        <Image src={quoteBrand.mark} alt="" width={72} height={62} />
+        <div><strong>{quoteBrand.legalName}</strong><address>{quoteBrand.address.map(line => <span key={line}>{line}</span>)}</address></div>
+        <div className="quote-letterhead-contact"><span>{quoteBrand.phone}</span><span>{quoteBrand.email}</span></div>
+      </div>
       <header>
         <div>
-          <Image src="/earlybird-vacations-logo.png" width={186} height={62} alt="Early Bird Vacations" className="package-logo" />
-          <h2>{content.title || "Untitled quotation"}</h2>
+          <h2>{editable ? top("title", "Quotation title") : content.title || "Untitled quotation"}</h2>
           <p>
-            {q.quoteNumber} · Version {q.quoteVersion}
+            {templateMode ? "Package template" : `${q.quoteNumber} · Version ${q.quoteVersion}`}
           </p>
         </div>
-        <Status value={q.status} />
+        {!editable && <Status value={q.status} />}
       </header>
-      <dl className="preview-facts">
+      {editSection && <nav className="quote-actions" aria-label="Edit quotation sections">
+        {[["overview", "Trip details"], ["stays", "Stays"], ["itinerary", "Itinerary"], ["transport", "Transport"], ["pricing", "Price"], ["terms", "Terms"]].map(([section, label]) =>
+          <button key={section} className="button secondary" type="button" onClick={() => editSection(section)}>Edit {label.toLowerCase()}</button>)}
+      </nav>}
+      {proofUrl && <a href={proofUrl} target="_blank" rel="noreferrer" className="button secondary">Open PDF proof</a>}
+      {editSection && !proofUrl && <small>Save the draft to open its PDF proof.</small>}
+      {!templateMode && rawContent.coverId && <Image src={coverUrl(q._id, rawContent.coverId)} alt="Destination cover"
+        unoptimized width={900} height={400} className="quote-cover-preview" />}
+      {editable ? <dl className="preview-facts" id="quote-document-overview">
+        {customer && <div><dt>Prepared for</dt><dd>{customer}</dd></div>}
+        <div><dt>Destination</dt><dd>{top("destinations", "Destination")}</dd></div>
+        <div><dt>Duration</dt><dd>{[rawContent.tripDays && `${rawContent.tripDays} days`, rawContent.tripNights != null && `${rawContent.tripNights} nights`].filter(Boolean).join(" / ") || "Set in package structure"}</dd></div>
+        {!templateMode && <>
+          <div><dt>Travel dates</dt><dd>{rawContent.dateScope === "Exact" ?
+            <>{top("startDate", "Start date", "date")} {top("endDate", "End date", "date")}</> : top("dateLabel", "Travel date preference")}</dd></div>
+          <div><dt>Adults</dt><dd>{top("adults", "Adults", "number")}</dd></div>
+          <div><dt>Children and ages</dt><dd>{top("childrenAges", "Children and ages")}</dd></div>
+          <div><dt>Infants</dt><dd>{top("infants", "Infants", "number")}</dd></div>
+        </>}
+      </dl> : <dl className="preview-facts">
         {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-      </dl>
-      {content.summary && <p className="lead-copy">{content.summary}</p>}
+      </dl>}
+      {editable ? <section className="lead-copy">{top("summary", "Package summary", "rich")}</section> :
+        content.summary && <section className="lead-copy"><FormattedQuoteText value={content.summary} /></section>}
       {content.services.length > 0 && <PreviewSection title="Services covered">
         <p>{content.services.join(" · ")}</p>
       </PreviewSection>}
-      {content.options.length > 0 && <PreviewSection title="Package options">
-        {content.options.map((x: any) => (
-          <div className="preview-option" key={x.id}>
-            <div>
-              <b>{x.name}</b>
-              {x.description && <p>{x.description}</p>}
-              {x.hotel && <p>Stay · {x.hotel}</p>}
-              {x.mealPlan && <p>Meal plan · {x.mealPlan}</p>}
-            </div>
+      {extraSections("overview")}
+      {content.stays.length > 0 && <section className="preview-section" id="quote-document-stays">
+        <h3>Hotel details</h3>
+        {content.stays.map(stay => {
+          const raw = rawContent.stays.find((entry: Row) => entry.id === stay.id);
+          const field = (key: string, label: string, value: unknown, type?: InlineQuoteField["type"]) =>
+            editable ? cell("stays", raw, key, label, type) : String(value ?? "") || "—";
+          const columns = [
+            ["Check-in", !templateMode ? field("checkIn", "Check-in date", packageDate(stay.checkIn), "date") : "—"],
+            ["Check-out", !templateMode ? field("checkOut", "Check-out date", packageDate(stay.checkOut), "date") : "—"],
+            ["Nights", field("nights", "Nights", stay.nights, "number")],
+            ["Rooms", field("rooms", "Room count", stay.rooms || undefined, "number")],
+            ["Extra bed", field("extraBed", "Extra bed", stay.extraBed)],
+            ["Room type / occupancy", <>{field("roomType", "Room category", stay.roomType)}
+              {(editable || stay.occupancy) && <div>{field("occupancy", "Occupancy", stay.occupancy)}</div>}</>],
+          ] as const;
+          return <div className="quote-hotel-block" key={stay.id}>
+            <h4>{field("property", "Hotel name", stay.property || "Stay to be confirmed")}</h4>
+            <div>{field("city", "Hotel city", stay.city)} {optionNames.get(stay.optionId)}</div>
+            <table className="quote-day-table quote-document-table quote-hotel-table">
+              <thead><tr>{columns.map(([label]) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+              <tbody><tr>{columns.map(([label, value]) => <td key={label}><span className="itinerary-mobile-label">{label}</span>{value}</td>)}</tr></tbody>
+            </table>
+            {(editable || stay.mealPlan) && <div>Meal plan {field("mealPlan", "Meal plan", stay.mealPlan)}</div>}
+            {editable ? cell("stays", raw, "notes", "Stay notes", "rich") :
+              stay.notes && <FormattedQuoteText value={stay.notes} />}
+          </div>;
+        })}
+      </section>}
+      {extraSections("stays")}
+      {editable && rawContent.transport.length > 0 && <section className="preview-section" id="quote-document-transport">
+        <h3>Transport and transfers</h3>
+        <div className="package-detail-list">{rawContent.transport.map((leg: Row) => <div className="package-detail-row" key={leg.id}>
+          <div><b>{leg.mode}</b> · {leg.responsibility}<div className="document-facts">
+            {cell("transport", leg, "from", "Pickup place")} → {cell("transport", leg, "to", "Drop-off place")}
+          </div></div>
+          <div>{cell("transport", leg, "vehicle", "Vehicle or transfer type")}
+            {!templateMode && <div className="document-facts">{cell("transport", leg, "date", "Transfer date", "date")}{cell("transport", leg, "time", "Transfer time")}</div>}
+            {cell("transport", leg, "details", "Transfer details", "rich")}
           </div>
-        ))}
-      </PreviewSection>}
-      {content.stays.length > 0 && <PreviewSection title="Accommodation and meal plan">
-        <div className="package-detail-list">
-          {content.stays.map((stay: any) => <div className="package-detail-row" key={stay.id}>
-            <div><b>{stay.property || "Stay to be confirmed"}</b><p>{[stay.city, optionNames.get(stay.optionId)].filter(Boolean).join(" · ")}</p></div>
-            <div><b>{[packageDate(stay.checkIn), packageDate(stay.checkOut)].filter(Boolean).join(" → ") || "Stay dates to be confirmed"}</b>
-              <p>{[stay.rooms > 0 && `${stay.rooms} ${stay.rooms === 1 ? "room" : "rooms"}`, stay.roomType, stay.occupancy, stay.extraBed].filter(Boolean).join(" · ")}</p>
-              {stay.mealPlan && <p>Meal plan · {stay.mealPlan}</p>}
-              {stay.notes && <p>{stay.notes}</p>}
-            </div>
-          </div>)}
-        </div>
-      </PreviewSection>}
-      {content.transport.length > 0 && <PreviewSection title="Transport and transfers">
+        </div>)}</div>
+      </section>}
+      {!editable && content.transport.length > 0 && <PreviewSection title="Transport and transfers">
         <div className="package-detail-list">
           {content.transport.map((leg: any) => <div className="package-detail-row" key={leg.id}>
             <div><b>{leg.mode}{leg.from || leg.to ? ` · ${[leg.from, leg.to].filter(Boolean).join(" → ")}` : ""}</b>
               <p>{[leg.responsibility, optionNames.get(leg.optionId)].filter(Boolean).join(" · ")}</p></div>
             <div>
               {[packageDate(leg.date), leg.time, leg.time ? leg.timeZone : ""].some(Boolean) && <b>{[packageDate(leg.date), leg.time, leg.time ? leg.timeZone : ""].filter(Boolean).join(" · ")}</b>}
+              {leg.vehicle && <p>{leg.vehicle}</p>}
               {leg.provider && <p>{leg.provider}</p>}
               {leg.passengers && <p>Passengers · {leg.passengers}</p>}
-              {leg.details && <p>{leg.details}</p>}
+              {leg.details && <FormattedQuoteText value={leg.details} />}
               {leg.responsibility === "Customer booked" && <p>Customer booked · outside the agency package price</p>}
             </div>
           </div>)}
         </div>
       </PreviewSection>}
-      {content.itinerary.length > 0 && (
-        <PreviewSection title="Day-wise itinerary">
-          {content.itinerary.map((x) => (
-            <div className="preview-day" key={x.id}>
-              <span>{x.day}</span>
-              <div>
-                <small>{[x.city, packageDate(x.date)].filter(Boolean).join(" · ")}</small>
-                <b>{x.title || x.city || `Day ${x.day}`}</b>
-                {x.activities && <p>{x.activities}</p>}
-                {x.transfers && <p><strong>Transfers</strong> · {x.transfers}</p>}
-                {x.stay && <p><strong>Stay</strong> · {x.stay}</p>}
-                {x.meals && <p><strong>Meals</strong> · {x.meals}</p>}
-                {x.notes && <p>{x.notes}</p>}
-              </div>
-            </div>
-          ))}
-        </PreviewSection>
-      )}
+      {extraSections("transport")}
+      {content.itinerary.length > 0 && <section className="preview-section" id="quote-document-itinerary">
+        <h3>Day-wise itinerary</h3>
+        <table className="quote-day-table quote-document-table" aria-label="Day-wise itinerary">
+          <colgroup><col className="itinerary-day-col" /><col className="itinerary-tour-col" /><col className="itinerary-meals-col" /></colgroup>
+          <thead><tr><th scope="col">Day /<br />Pickup Time</th><th scope="col">Tour Details</th><th scope="col">Meals</th></tr></thead>
+          <tbody>{content.itinerary.map(day => {
+            const raw = rawContent.itinerary.find((entry: Row) => entry.id === day.id);
+            const field = (key: string, label: string, type?: InlineQuoteField["type"]) =>
+              editable ? cell("itinerary", raw, key, label, type) : type === "rich" ?
+                <FormattedQuoteText value={String((day as Record<string, unknown>)[key] || "")} /> :
+                type === "date" ? packageDate(day.date) : String((day as Record<string, unknown>)[key] || "");
+            return <tr key={day.id}>
+              <td><strong>Day {day.day}</strong><div>{field("city", `Day ${day.day} place`)}</div>
+                {!templateMode && <small>{field("date", `Day ${day.day} date`, "date")}</small>}
+                <div><span className="itinerary-mobile-label">Pickup Time</span>{field("pickupWindow", `Day ${day.day} pickup time`)}</div></td>
+              <td><span className="itinerary-mobile-label">Tour Details</span><strong>{field("title", `Day ${day.day} title`)}</strong>{field("activities", `Day ${day.day} activities`, "rich")}
+                <div className="document-facts">
+                  {(editable || day.duration) && <span>Duration {field("duration", `Day ${day.day} duration`)}</span>}
+                  {(editable || day.transfers) && <span>Transfers {field("transfers", `Day ${day.day} transfers`)}</span>}
+                  {(editable || day.stay) && <span>Stay {field("stay", `Day ${day.day} stay`)}</span>}
+                </div>
+                {field("notes", `Day ${day.day} notes`, "rich")}
+              </td>
+              <td className="itinerary-meals"><span className="itinerary-mobile-label">Meals</span>{field("meals", `Day ${day.day} meals`) || "—"}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </section>}
+      {extraSections("itinerary")}
       {content.optionalExtras.length > 0 && <PreviewSection title="Optional extras">
         <div className="package-detail-list">
           {content.optionalExtras.map((extra: any) => <div className="package-detail-row" key={extra.id}>
@@ -1461,26 +1642,94 @@ function QuotePreview({ q, content: rawContent, customer }: any) {
           </div>)}
         </div>
       </PreviewSection>}
-      <div className="preview-columns">
-        <PreviewSection title="Inclusions">
+      {editable ? <section className="preview-section" id="quote-document-terms">
+        <h3>Inclusions and terms</h3>
+        {["inclusions", "exclusions"].map(key => <div key={key}>
+          {optionalSection(key, key === "inclusions" ? "Inclusions" : "Exclusions",
+            inline(key, { label: key, value: rawContent[key].map((value: string) => "• " + value).join("\n"), type: "rich",
+              set: value => updateContent((previous: any) => ({ ...previous, [key]: value.split("\n").map(line => line.replace(/^(?:•|\d+\.)\s*/, "").trim()).filter(Boolean) })),
+            }))}
+        </div>)}
+        {optionalSection("cancellation", "Cancellation terms", top("cancellationTerms", "Cancellation terms", "rich"))}
+        {optionalSection("notes", "Notes", top("customerNotes", "Notes", "rich"))}
+        {optionalSection("luggage", "Vehicle and luggage", top("luggageNotes", "Vehicle and luggage notes", "rich"))}
+        {optionalSection("fees", "Fees paid locally", top("localFees", "Fees paid locally", "rich"))}
+        {!templateMode && <div>Valid until {top("validUntil", "Validity date", "date")}</div>}
+      </section> : <div className="preview-columns">
+        {content.inclusions.length > 0 && <PreviewSection title="Inclusions">
           <ul>
             {content.inclusions.map((x: string) => (
-              <li key={x}>{x}</li>
+              <li key={x}>{quoteTextRuns(x).map((run, i) => <span key={i} className={`${run.bold ? "quote-mark-bold" : ""} ${run.italic ? "quote-mark-italic" : ""}`}>{run.text}</span>)}</li>
             ))}
           </ul>
-        </PreviewSection>
-        <PreviewSection title="Exclusions">
+        </PreviewSection>}
+        {content.exclusions.length > 0 && <PreviewSection title="Exclusions">
           <ul>
             {content.exclusions.map((x: string) => (
-              <li key={x}>{x}</li>
+              <li key={x}>{quoteTextRuns(x).map((run, i) => <span key={i} className={`${run.bold ? "quote-mark-bold" : ""} ${run.italic ? "quote-mark-italic" : ""}`}>{run.text}</span>)}</li>
             ))}
           </ul>
-        </PreviewSection>
-      </div>
-      {content.cancellationTerms && <PreviewSection title="Cancellation terms">
-        <p>{content.cancellationTerms}</p>
+        </PreviewSection>}
+      </div>}
+      {!editable && content.cancellationTerms && <PreviewSection title="Cancellation terms">
+        <FormattedQuoteText value={content.cancellationTerms} />
       </PreviewSection>}
-      {content.customerNotes && <PreviewSection title="Useful information"><p>{content.customerNotes}</p></PreviewSection>}
+      {!editable && content.customerNotes && <PreviewSection title="Notes"><FormattedQuoteText value={content.customerNotes} /></PreviewSection>}
+      {!editable && content.luggageNotes && <PreviewSection title="Vehicle and luggage"><FormattedQuoteText value={content.luggageNotes} /></PreviewSection>}
+      {!editable && content.localFees && <PreviewSection title="Pay locally"><FormattedQuoteText value={content.localFees} /></PreviewSection>}
+      {extraSections("terms")}
+      {!!content.itinerary.filter(day => day.activities).length && <PreviewSection title="Activities at a glance">
+        <ul>{content.itinerary.filter(day => day.activities).map(day => <li key={day.id}>Day {day.day}<FormattedQuoteText value={day.activities} /></li>)}</ul>
+      </PreviewSection>}
+      {editable && <section className="preview-section" id="quote-document-pricing">
+        <h3>Package price</h3>
+        {rawContent.options.length > 1 && <p>Enter the total for this package to replace the old price options.</p>}
+        {rawContent.options.length > 0 && <button type="button" className="text-button"
+          onClick={() => {
+            if (!window.confirm("Remove the selling price from this draft?")) return;
+            updateContent((previous: any) => ({
+              ...previous, options: [],
+              stays: previous.stays.map((row: Row) => ({ ...row, optionId: "" })),
+              transport: previous.transport.map((row: Row) => ({ ...row, optionId: "" })),
+            }));
+          }}>Remove price</button>}
+        <div className="preview-option">
+          {top("currency", "Currency")}
+          {inline("package-total", {
+            label: "Package total", type: "number",
+            value: rawContent.options.length === 1 && content.options.length === 1
+              ? (() => { try {
+                const value = quoteOptionPrice(rawContent.options[0]).totalMinor;
+                return value > 0 ? String(value / 100) : "";
+              } catch { return rawContent.options[0].unitPrice; } })() : "",
+            set: value => updateContent((previous: any) => {
+              const current = previous.options[0];
+              const id = current?.id || uid();
+              const assign = (row: Row) => row.optionId && row.optionId !== id ? { ...row, optionId: "" } : row;
+              return {
+                ...previous, options: value ? [{ ...current, id, name: "Package total", priceBasis: "Total package",
+                  quantity: 1, unitPrice: value, priceItems: [], discount: "0", taxLabel: "", taxAmount: "0" }] : [],
+                stays: previous.stays.map(value ? assign : (row: Row) => ({ ...row, optionId: "" })),
+                transport: previous.transport.map(value ? assign : (row: Row) => ({ ...row, optionId: "" })),
+              };
+            }),
+          })}
+        </div>
+      </section>}
+      {!editable && content.options.some(option => "prices" in option) && (q.snapshot || content.options.length === 1) && <PreviewSection title="Package price">
+        {content.options.map((x: any) => (
+          <div className="preview-option" key={x.id}>
+            <div>
+              {content.options.length > 1 && <b>{x.name}</b>}
+              {x.prices?.map((line: string, i: number) => <p key={i}>{line}</p>)}
+              {x.description && <p>{x.description}</p>}
+              {x.hotel && <p>Stay · {x.hotel}</p>}
+              {x.mealPlan && <p>Meal plan · {x.mealPlan}</p>}
+            </div>
+          </div>
+        ))}
+      </PreviewSection>}
+      {extraSections("pricing")}
       {q.pdfStatus === "Queued" && (
         <div className="info-note">
           <FileClock />
@@ -1529,7 +1778,7 @@ function Share({ q, busy, submit }: any) {
         });
       }}
     >
-      <h3 className="span">Record manual sharing</h3>
+      <h3 className="span">{q.status === "Sent" ? "Record a resend" : "Mark as sent"}</h3>
       <Select
         label="Channel"
         value={data.channel}
@@ -1537,7 +1786,7 @@ function Share({ q, busy, submit }: any) {
         options={["WhatsApp", "Email", "Printed", "Other"]}
       />
       <Field
-        label="Shared at"
+        label="Sent at (IST)"
         type="datetime-local"
         value={data.sharedAt}
         set={(v: string) => setData({ ...data, sharedAt: v })}
@@ -1548,7 +1797,7 @@ function Share({ q, busy, submit }: any) {
         set={(v: string) => setData({ ...data, reference: v })}
       />
       <Field
-        label="Follow-up date"
+        label="Follow-up (optional, IST)"
         type="datetime-local"
         value={data.followUpAt}
         set={(v: string) => setData({ ...data, followUpAt: v })}
@@ -1562,15 +1811,14 @@ function Share({ q, busy, submit }: any) {
       />
       <div className="info-note span">
         <AlertCircle />
-        This records staff action only. It does not claim WhatsApp or email
-        delivery/read status.
+        Send the PDF yourself before saving. The CRM records the send time and channel.
       </div>
-      <Foot busy={busy} text="Mark as shared" />
+      <Foot busy={busy} text={q.status === "Sent" ? "Save resend" : "Mark as sent"} disabled={!data.sharedAt} />
     </form>
   );
 }
 function Decision({ q, busy, submit, initialDecision }: any) {
-  const options = q.snapshot?.content?.options || [];
+  const options = agreedPriceOptions(q.snapshot?.content);
   const [data, setData] = useState({
     quoteId: q._id,
     version: q.version,
@@ -1594,7 +1842,7 @@ function Decision({ q, busy, submit, initialDecision }: any) {
         label="Decision"
         value={data.decision}
         set={(v: string) => setData({ ...data, decision: v })}
-        options={["Accepted", "Rejected", "Changes requested"]}
+        options={options.length ? ["Accepted", "Rejected", "Changes requested"] : ["Rejected", "Changes requested"]}
       />
       {data.decision === "Accepted" && options.length > 1 && (
         <Select
@@ -1610,7 +1858,7 @@ function Decision({ q, busy, submit, initialDecision }: any) {
       {data.decision === "Accepted" && options.length === 1 && <p className="span">Package accepted · {options[0].name}</p>}
       {data.decision === "Changes requested" && <p className="span">Save what the customer asked for. The Owner can then create a revised quote.</p>}
       <Field
-        label="Decision time"
+        label="Reply time (IST)"
         type="datetime-local"
         value={data.decidedAt}
         set={(v: string) => setData({ ...data, decidedAt: v })}
@@ -1638,7 +1886,7 @@ function Decision({ q, busy, submit, initialDecision }: any) {
         area
         span
       />
-      <Foot busy={busy} text={data.decision === "Changes requested" ? "Save change request" : "Save reply"} disabled={data.decision === "Accepted" ? !data.selectedOptionId || (!data.reference.trim() && !data.reason.trim()) : !data.reason.trim()} />
+      <Foot busy={busy} text={data.decision === "Changes requested" ? "Save requested changes" : data.decision === "Rejected" ? "Record decline" : "Record acceptance & open booking"} disabled={!data.decidedAt || (data.decision === "Accepted" ? !data.selectedOptionId || (!data.reference.trim() && !data.reason.trim()) : !data.reason.trim())} />
     </form>
   );
 }
@@ -1688,7 +1936,7 @@ function Revise({ q, busy, submit }: any) {
       <h3 className="span">Create a new version</h3>
       <p className="span">
         The approved PDF and customer decision remain unchanged. A separate
-        editable version will be created.
+        editable version will be created. If a booking already has a draft invoice, accepting the new version replaces its invoice items and tax settings. Review them before issuing.
       </p>
       <Field label="Revision reason" value={reason} set={setReason} area span />
       <Foot busy={busy} text="Create revision" />
@@ -1771,7 +2019,7 @@ function ArrayCard({ title, remove, children }: any) {
     <div className="array-card">
       <header>
         <b>{title}</b>
-        <button onClick={remove} aria-label="Remove">
+        <button type="button" onClick={remove} aria-label={`Remove ${title}`}>
           <Trash2 />
         </button>
       </header>
@@ -1785,9 +2033,34 @@ function Field({
   set,
   type = "text",
   area = false,
+  format = false,
   span = false,
   ...rest
 }: any) {
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  if (area && format) {
+    const addList = (numbered: boolean) => {
+      const field = textarea.current;
+      if (!field) return;
+      const text = field.value;
+      const start = field.selectionStart === 0 ? 0 : text.lastIndexOf("\n", field.selectionStart - 1) + 1;
+      const nextBreak = text.indexOf("\n", field.selectionEnd);
+      const end = nextBreak === -1 ? text.length : nextBreak;
+      const lines = text.slice(start, end).split("\n");
+      const list = lines.map((line, index) => (numbered ? `${index + 1}. ` : "• ") + line.replace(/^\s*(?:[-*•] |\d+\. )/, "")).join("\n");
+      set(text.slice(0, start) + list + text.slice(end));
+      window.requestAnimationFrame(() => { field.focus(); field.setSelectionRange(start + list.length, start + list.length); });
+    };
+    return <div className={span ? "field span" : "field"}>
+      <label className="quote-format-input"><span>{label}</span>
+        <textarea ref={textarea} value={value ?? ""} onChange={event => set(event.target.value)} {...rest} />
+      </label>
+      <div className="quote-format-actions" role="group" aria-label={`${label} formatting`}>
+        <button type="button" className="text-button" onClick={() => addList(false)}>• Bullet list</button>
+        <button type="button" className="text-button" onClick={() => addList(true)}>1. Numbered list</button>
+      </div>
+    </div>;
+  }
   return (
     <label className={span ? "field span" : "field"}>
       <span>{label}</span>

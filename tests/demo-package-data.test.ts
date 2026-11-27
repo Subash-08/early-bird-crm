@@ -5,7 +5,7 @@ describe("package templates from the travel references", () => {
   it("keeps itinerary, rates and reusable fields without payment instructions", () => {
     expect(demoPackages.map(({ key, content }) => [key, content.itinerary.length, content.options.map((option) => option.unitPrice)])).toEqual([
       ["andaman", 5, ["42000"]], ["kerala", 4, ["49340", "52750"]], ["kashmir", 6, ["50500", "62500"]],
-      ["sikkim", 5, ["58000"]], ["himachal", 6, ["39600"]],
+      ["sikkim", 5, ["58000"]], ["himachal", 6, ["39600"]], ["bali", 5, ["48220"]],
     ]);
     for (const { content } of demoPackages) {
       expect(content).toMatchObject({ advanceAmount: "0", advanceDue: "", balanceTerms: "", startDate: "", validUntil: "", adults: 0 });

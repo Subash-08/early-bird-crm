@@ -15,11 +15,14 @@ import {
 import { issueToken } from "./auth";
 import { publicQuoteForRole } from "@/lib/quote-domain";
 import { publicBookingForRole } from "@/lib/booking-domain";
+import { effectiveEntries } from "@/lib/settlement-domain";
 import { publicArrangementForRole } from "@/lib/operations-domain";
 import { defaultInvoiceTemplate } from "@/lib/invoice-domain";
 import { bookingCreationActions, bookingNextAction, displayedNextAction } from "@/lib/booking-next-action";
 import { panNumber, passportNumber } from "@/lib/identity-numbers";
 import { workspaceOverview } from "./overview";
+import { enquiryList } from "./enquiry-list";
+import { bookingFinanceLookups, bookingFinanceOverview } from "./booking-finance-overview";
 import { acceptedQuotesWithoutBooking } from "./accepted-quote-queue";
 import { isRecordWorkspace } from "@/lib/workspace-access";
 export function owner(a: Actor) {
@@ -179,9 +182,14 @@ export async function customerDetail(a: Actor, customerId: string) {
     (await collection("enquiries")).find(
       { org: a.org, customerId, ...(a.role === "owner" ? {} : enquiryMembership(a.id)) },
     ).sort({ updatedAt: -1 }).limit(50).toArray(),
-    (await collection("bookings")).find(
-      { org: a.org, customerId, ...salesBookingFilter },
-    ).sort({ updatedAt: -1 }).limit(50).toArray(),
+    (await collection("bookings")).aggregate<Row>([
+      { $match: { org: a.org, customerId, ...salesBookingFilter } },
+      { $sort: { updatedAt: -1, _id: -1 } }, { $limit: 50 },
+      { $project: { bookingNumber: 1, status: 1, destination: 1, serviceStart: 1, serviceEnd: 1, enquiryId: 1,
+        currency: 1, totalMinor: 1, paymentTracking: 1, verifiedPaidMinor: 1, outstandingMinor: 1, unappliedCreditMinor: 1,
+        refundedMinor: 1, refundPendingMinor: 1, invoiceStatus: 1 } },
+      ...bookingFinanceLookups(a.org, "_id"),
+    ]).toArray(),
     (await collection("tasks")).find(
       { org: a.org, customerId, ...assignedFilter },
     ).sort({ dueAt: -1 }).limit(50).toArray(),
@@ -196,7 +204,7 @@ export async function customerDetail(a: Actor, customerId: string) {
     bookingIds.length
       ? (await collection("invoices")).find(
           { org: a.org, bookingId: { $in: bookingIds } },
-          { projection: { invoiceNumber: 1, status: 1, documentId: 1 } },
+          { projection: { invoiceNumber: 1, status: 1, documentId: 1, bookingId: 1 } },
         ).sort({ createdAt: -1 }).limit(100).toArray()
       : [],
   ]);
@@ -210,7 +218,12 @@ export async function customerDetail(a: Actor, customerId: string) {
       nextAction: displayedNextAction(enquiry.nextAction, bookingsByEnquiry.get(enquiry._id)?.status),
     })),
     quotes: quotes.map((quote) => publicQuoteForRole(quote, a.role)),
-    bookings: bookings.map((booking) => publicBookingForRole(booking, a.role)),
+    bookings: bookings.map(booking => ({
+      _id: booking._id, bookingNumber: booking.bookingNumber, status: booking.status, destination: booking.destination,
+      serviceStart: booking.serviceStart, serviceEnd: booking.serviceEnd, enquiryId: booking.enquiryId,
+      invoiceStatus: invoices.find(invoice => invoice.bookingId === booking._id && ["Draft", "Issued"].includes(invoice.status))?.status || booking.invoiceStatus,
+      finance: bookingFinanceOverview(booking),
+    })),
     tasks,
     invoices,
   };
@@ -258,6 +271,7 @@ export type WorkspaceScope =
 
 export type WorkspaceListQuery = {
   recordId?: string;
+  source?: string;
   page?: number;
   pageSize?: number;
   query?: string;
@@ -277,7 +291,7 @@ export async function snapshot(
 ) {
   const recordId = input.recordId || "";
   if (recordId && (!isRecordWorkspace(scope) || recordId.length > 160)) throw new Error("404: Record not found.");
-  if (recordId && scope === "bookings" && a.role === "operations") throw new Error("403: Booking details are available to the coordination team.");
+  if (recordId && (scope === "bookings" || scope === "settlements") && a.role === "operations") throw new Error("403: Booking details are available to the coordination team.");
   const page = recordId ? 1 : Math.max(1, Math.floor(Number(input.page) || 1));
   const pageSize = Math.min(50, Math.max(10, Math.floor(Number(input.pageSize) || 20)));
   const query = recordId ? "" : String(input.query || "").trim().slice(0, 80);
@@ -349,6 +363,31 @@ export async function snapshot(
       .toArray()
   ).map((booking) => publicBookingForRole(booking, a.role)) : [];
   const bookingIds = bookings.map((booking) => booking._id);
+  if (recordId && scope === "bookings" && a.role !== "operations" && bookings[0]) {
+    const [customer, change] = await Promise.all([
+      bookings[0].customerId ? collection("customers").then(rows => rows.findOne(
+        { org: a.org, _id: bookings[0].customerId }, { projection: { name: 1 } },
+      )) : null,
+      collection("bookingChanges").then(rows => rows.findOne(
+        { org: a.org, bookingId: recordId, status: { $in: ["Pending review", "Awaiting customer"] } },
+        { projection: { kind: 1, status: 1 } },
+      )),
+    ]);
+    bookings[0].customerName = customer?.name || "";
+    if (change) bookings[0].openBookingChange = { kind: change.kind, status: change.status };
+  }
+  if (recordId && scope === "bookings" && a.role !== "operations" && bookings.length && bookings[0].paymentTracking !== false) {
+    const entries = effectiveEntries(await (await collection("settlementEntries")).find(
+      { org: a.org, bookingId: recordId, status: "Posted", kind: { $in: ["Refund approved", "Refund paid", "Reversal"] } },
+      { projection: { kind: 1, status: 1, targetId: 1, baseMinor: 1, amountMinor: 1 } },
+    ).toArray());
+    const returned = entries.filter(row => row.kind === "Refund paid").reduce((sum, row) => sum + Number(row.baseMinor ?? row.amountMinor ?? 0), 0);
+    const approved = entries.filter(row => row.kind === "Refund approved").reduce((sum, row) => sum + Number(row.baseMinor ?? row.amountMinor ?? 0), 0);
+    if (entries.length) {
+      bookings[0].refundedMinor = returned;
+      bookings[0].refundPendingMinor = Math.max(0, approved - returned);
+    }
+  }
   const phase3 = {
     bookings,
     payments:
@@ -504,32 +543,14 @@ export async function snapshot(
       .toArray() : [],
   };
   const enquiryIsPrimary = scope === "enquiries";
-  const matchingCustomerIds = enquiryIsPrimary && matcher
-    ? await (await collection("customers")).find(
-        { org: a.org, $or: [{ name: matcher }, { phone: matcher }, { email: matcher }] },
-        { projection: { _id: 1 } },
-      ).limit(100).map((row) => row._id).toArray()
+  const enquiryPage = needEnquiries && enquiryIsPrimary ? await enquiryList(a, {
+    query, status, source: input.source || "", assigneeId, from: input.from || "", to: input.to || "",
+  }, page, pageSize) : null;
+  if (enquiryPage) setPagination(enquiryPage.total);
+  let enqs: Row[] = enquiryPage ? enquiryPage.rows as Row[] : needEnquiries
+    ? await (await collection("enquiries")).find({ org: a.org, ...(a.role === "owner" ? {} : enquiryMembership(a.id)) })
+        .sort({ updatedAt: -1, _id: -1 }).limit(200).toArray()
     : [];
-  const enquiryFilter = {
-    org: a.org,
-    ...(a.role === "owner" ? {} : enquiryMembership(a.id)),
-    ...(enquiryIsPrimary && status ? { stage: status } : {}),
-    ...(enquiryIsPrimary && assigneeId && a.role === "owner" ? { assigneeId } : {}),
-    ...(enquiryIsPrimary ? dateRange("updatedAt") : {}),
-    ...(enquiryIsPrimary && matcher
-      ? { $and: [{ $or: [{ destination: matcher }, { source: matcher }, { stage: matcher }, { customerId: { $in: matchingCustomerIds } }] }] }
-      : {}),
-  };
-  if (needEnquiries && enquiryIsPrimary)
-    setPagination(await (await collection("enquiries")).countDocuments(enquiryFilter));
-  let enqs = needEnquiries ? await (
-    await collection("enquiries")
-  )
-    .find(enquiryFilter)
-    .sort({ updatedAt: -1 })
-    .skip(enquiryIsPrimary ? (page - 1) * pageSize : 0)
-    .limit(enquiryIsPrimary ? pageSize : 200)
-    .toArray() : [];
   const customerIsPrimary = scope === "customers";
   const customerAccess = a.role === "owner"
     ? {}

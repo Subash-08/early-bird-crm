@@ -124,6 +124,9 @@ export async function convertAcceptedQuote(a: Actor, input: unknown) {
       await collection("bookings")
     ).findOne({ org: a.org, quoteId: quote._id }, { session: s });
     if (existing) return existing._id;
+    if (quote.amendmentRequested) throw new Error("Finish the revised package and record the customer reply before booking.");
+    // Serialize booking creation with a simultaneous request to revise the accepted package.
+    await (await collection("quotes")).updateOne({_id: quote._id, org: a.org}, {$set: {bookingStartedAt: now()}}, {session: s});
     const customer = await (
       await collection("customers")
     ).findOne({ _id: quote.customerId, org: a.org }, { session: s });
@@ -132,7 +135,10 @@ export async function convertAcceptedQuote(a: Actor, input: unknown) {
     const bookingId = id();
     const bookingNumber = await nextNumber("BK", a, s);
     const totalMinor = Number(selected.totalMinor || 0);
-    const paymentTracking = quote.acceptedSnapshot.paymentHandledInBooking !== true;
+    if (quote.acceptedSnapshot.content.showPrices === false || !Number.isSafeInteger(totalMinor) || totalMinor <= 0)
+      throw new Error("Share a priced package and record customer acceptance before creating a booking.");
+    const pricedPackage = quote.acceptedSnapshot.pricedPackage === true;
+    const paymentTracking = pricedPackage || quote.acceptedSnapshot.paymentHandledInBooking !== true;
     const requiredAdvanceMinor = Number(
       quote.acceptedSnapshot.content.advanceAmountMinor || 0,
     );
@@ -161,8 +167,9 @@ export async function convertAcceptedQuote(a: Actor, input: unknown) {
         customerId: quote.customerId,
         salesAssigneeId: quote.assigneeId,
         ownerId: quote.approvedById,
-        status: paymentTracking ? "Awaiting advance" : "Ready for coordination",
+        status: paymentTracking && (!pricedPackage || requiredAdvanceMinor > 0) ? "Awaiting advance" : "Ready for coordination",
         paymentTracking,
+        pricedPackage,
         currency: quote.acceptedSnapshot.content.currency,
         totalMinor,
         requiredAdvanceMinor,
@@ -362,6 +369,83 @@ export async function saveBookingDetails(a: Actor, input: unknown) {
   });
 }
 
+function invoiceCalculator(booking: Row, invoice: Row, template: Awaited<ReturnType<typeof getActiveInvoiceTemplate>>) {
+  const legacyLines = (invoice.lines || []).map((line: Row) =>
+    line.kind
+      ? line
+      : {
+          id: id(),
+          kind: "Charge",
+          hsnCode: "998552",
+          description: line.description || "Travel services",
+          quantity: 1,
+          unitPrice: Number(line.totalMinor || booking.totalMinor) / 100,
+          gstRate: 0,
+        },
+  );
+  return calculateInvoice(
+    legacyLines,
+    invoice.taxMode || "No GST",
+    Number(invoice.tcsRate || 0),
+    template.roundTaxToRupee,
+  );
+}
+
+function invoiceSnapshot(booking: Row, invoice: Row, template: Awaited<ReturnType<typeof getActiveInvoiceTemplate>>, totals: ReturnType<typeof calculateInvoice>, invoiceNumber: string, draft = false) {
+  return {
+    kind: "Invoice",
+    number: invoiceNumber,
+    status: draft ? "Draft" : "Issued",
+    bookingNumber: booking.bookingNumber,
+    payer: payerForDocument(booking.payer),
+    lines: totals.lines,
+    totals,
+    totalMinor: totals.grandTotalMinor,
+    requiredAdvanceMinor: booking.requiredAdvanceMinor,
+    advanceDueAt: booking.advanceDueAt,
+    verifiedPaidMinor: booking.verifiedPaidMinor,
+    outstandingMinor: booking.outstandingMinor,
+    currency: booking.currency,
+    balanceTerms: booking.agreementSnapshot?.content?.balanceTerms || "",
+    paymentNote: booking.paymentNote || "",
+    dueDate: invoice.dueDate || booking.balanceDueAt || "",
+    taxMode: invoice.taxMode || "No GST",
+    tcsRate: Number(invoice.tcsRate || 0),
+    placeOfSupply: invoice.placeOfSupply || booking.payer?.placeOfSupply || "",
+    buyerStateCode: invoice.buyerStateCode || booking.payer?.stateCode || "",
+    template: { ...structuredClone(template), ...(draft ? { documentTitle: "DRAFT INVOICE", signatureDataUrl: "" } : {}), showPaymentSummary: booking.paymentTracking !== false && template.showPaymentSummary },
+    templateId: template._id,
+    templateVersion: template.versionNumber || 0,
+    copyLabels: invoice.copyLabels || template.copyLabels,
+    travelSummary: template.includeTravelSummary
+      ? {
+          destination: booking.destination,
+          serviceStart: booking.serviceStart,
+          serviceEnd: booking.serviceEnd,
+          travellers: (booking.travellers || []).filter((person: Row) => !person.cancelled).map((person: Row) => ({ name: person.name, type: person.type, lead: person.lead })),
+          selectedOptionName: booking.agreementSnapshot?.selectedOption?.name || "Approved package",
+          services: Array.isArray(booking.agreementSnapshot?.content?.services) ? booking.agreementSnapshot.content.services.map(String) : [],
+          inclusions: Array.isArray(booking.agreementSnapshot?.content?.inclusions) ? booking.agreementSnapshot.content.inclusions.map(String) : [],
+          exclusions: Array.isArray(booking.agreementSnapshot?.content?.exclusions) ? booking.agreementSnapshot.content.exclusions.map(String) : [],
+        }
+      : null,
+    issuedAt: now(),
+  };
+}
+
+export async function previewBookingInvoice(a: Actor, bookingId: string) {
+  owner(a);
+  const booking = await bookingAccess(a, bookingId);
+  const invoice = await (await collection("invoices")).findOne({
+    bookingId: booking._id, org: a.org, status: "Draft",
+  });
+  if (!invoice) throw new Error("404: Invoice draft not found.");
+  const template = await getActiveInvoiceTemplate(a);
+  const totals = invoiceCalculator(booking, invoice, template);
+  const snapshot = invoiceSnapshot(booking, invoice, template, totals, "UNISSUED", true);
+  return buildFinancialPdf(invoicePrintSnapshot(snapshot, booking.agreementSnapshot));
+}
+
 export async function issueInvoice(a: Actor, input: unknown) {
   owner(a);
   const p = z
@@ -370,6 +454,11 @@ export async function issueInvoice(a: Actor, input: unknown) {
     .parse(input);
   const prepared = await transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
+    if (booking.status === "Cancelled") throw new Error("Open Booking changes to resolve a cancellation fee. A cancelled booking cannot issue a trip invoice.");
+    if (booking.packageChangePending) throw new Error("Finish the package change or keep the agreed package before issuing the invoice.");
+    if (await (await collection("bookingChanges")).findOne({
+      org: a.org, bookingId: booking._id, status: { $in: ["Pending review", "Awaiting customer"] },
+    }, { session: s, projection: { _id: 1 } })) throw new Error("Resolve the pending booking change before issuing the invoice.");
     if (!booking.payer?.name)
       throw new Error("Add billing details before issuing the invoice.");
     const invoice = await (
@@ -389,25 +478,7 @@ export async function issueInvoice(a: Actor, input: unknown) {
       throw new Error("Invoice draft is missing.");
     }
     const template = await getActiveInvoiceTemplate(a, s);
-    const legacyLines = (invoice.lines || []).map((line: Row) =>
-      line.kind
-        ? line
-        : {
-            id: id(),
-            kind: "Charge",
-            hsnCode: "998552",
-            description: line.description || "Travel services",
-            quantity: 1,
-            unitPrice: Number(line.totalMinor || booking.totalMinor) / 100,
-            gstRate: 0,
-          },
-    );
-    const totals = calculateInvoice(
-      legacyLines,
-      invoice.taxMode || "No GST",
-      Number(invoice.tcsRate || 0),
-      template.roundTaxToRupee,
-    );
+    const totals = invoiceCalculator(booking, invoice, template);
     if (totals.grandTotalMinor !== Number(booking.totalMinor))
       throw new Error("Invoice total must match the accepted booking value before issue.");
     if ((invoice.taxMode || "No GST") !== "No GST" && !(invoice.placeOfSupply || booking.payer?.placeOfSupply))
@@ -418,45 +489,7 @@ export async function issueInvoice(a: Actor, input: unknown) {
     )
       throw new Error("Add a valid 15-character seller GSTIN, state and two-digit state code in Invoice template before issuing a GST invoice.");
     const invoiceNumber = await nextInvoiceNumber(a, template, s);
-    const snapshot = {
-      kind: "Invoice",
-      number: invoiceNumber,
-      status: "Issued",
-      bookingNumber: booking.bookingNumber,
-      payer: payerForDocument(booking.payer),
-      lines: totals.lines,
-      totals,
-      totalMinor: totals.grandTotalMinor,
-      requiredAdvanceMinor: booking.requiredAdvanceMinor,
-      advanceDueAt: booking.advanceDueAt,
-      verifiedPaidMinor: booking.verifiedPaidMinor,
-      outstandingMinor: booking.outstandingMinor,
-      currency: booking.currency,
-      balanceTerms: booking.agreementSnapshot.content.balanceTerms,
-      paymentNote: booking.paymentNote || "",
-      dueDate: invoice.dueDate || booking.balanceDueAt || "",
-      taxMode: invoice.taxMode || "No GST",
-      tcsRate: Number(invoice.tcsRate || 0),
-      placeOfSupply: invoice.placeOfSupply || booking.payer?.placeOfSupply || "",
-      buyerStateCode: invoice.buyerStateCode || booking.payer?.stateCode || "",
-      template: { ...structuredClone(template), showPaymentSummary: booking.paymentTracking !== false && template.showPaymentSummary },
-      templateId: template._id,
-      templateVersion: template.versionNumber || 0,
-      copyLabels: invoice.copyLabels || template.copyLabels,
-      travelSummary: template.includeTravelSummary
-        ? {
-            destination: booking.destination,
-            serviceStart: booking.serviceStart,
-            serviceEnd: booking.serviceEnd,
-            travellers: (booking.travellers || []).map((person: Row) => ({ name: person.name, type: person.type, lead: person.lead })),
-            selectedOptionName: booking.agreementSnapshot?.selectedOption?.name || "Approved package",
-            services: Array.isArray(booking.agreementSnapshot?.content?.services) ? booking.agreementSnapshot.content.services.map(String) : [],
-            inclusions: Array.isArray(booking.agreementSnapshot?.content?.inclusions) ? booking.agreementSnapshot.content.inclusions.map(String) : [],
-            exclusions: Array.isArray(booking.agreementSnapshot?.content?.exclusions) ? booking.agreementSnapshot.content.exclusions.map(String) : [],
-          }
-        : null,
-      issuedAt: now(),
-    };
+    const snapshot = invoiceSnapshot(booking, invoice, template, totals, invoiceNumber);
     const documentId = id();
     const bytes = await buildFinancialPdf(invoicePrintSnapshot(snapshot, booking.agreementSnapshot));
     await (
@@ -499,6 +532,7 @@ export async function issueInvoice(a: Actor, input: unknown) {
       },
       { session: s },
     );
+    await (await collection("payments")).updateMany({ org: a.org, bookingId: booking._id, invoiceId: { $in: ["", null] } }, { $set: { invoiceId: invoice._id } }, { session: s });
     const bookingUpdate = await (
       await collection("bookings")
     ).updateOne(
@@ -531,12 +565,51 @@ export async function issueInvoice(a: Actor, input: unknown) {
   return prepared;
 }
 
+export async function enableCustomerPayments(a: Actor, input: unknown) {
+  owner(a);
+  const p = z.object({bookingId:z.string().min(1),version:z.number().int()}).strict().parse(input);
+  return transact(async session => {
+    const booking = await bookingAccess(a,p.bookingId,session);
+    if (booking.paymentTracking !== false) return booking._id;
+    if (booking.financialClosed || booking.status === "Cancelled") throw new Error("This booking is closed or cancelled.");
+    const previous = await (await collection("payments")).findOne({org:a.org,bookingId:booking._id},{session,projection:{_id:1}});
+    if (previous || booking.verifiedPaidMinor || booking.refundedMinor) throw new Error("Review existing payment history before changing tracking.");
+    const changed = await (await collection("bookings")).updateOne({_id:booking._id, org:a.org,version:p.version}, {
+      $set:{paymentTracking:true,optionalAdvance:true,paymentStatus:"Unpaid",outstandingMinor:booking.totalMinor,updatedAt:now()},$inc:{version:1}
+    },{session});
+    if (!changed.matchedCount) throw new Error("Refresh the booking before enabling customer payments.");
+    await audit(a,booking._id,"Owner enabled customer payments after reviewing previous receipts",session);
+    return booking._id;
+  });
+}
+
 export async function submitPayment(a: Actor, input: unknown) {
   if (a.role === "operations") throw new Error("403: Not permitted.");
   const p = paymentSubmissionSchema.parse(input);
+  if (Date.parse(p.receivedAt) > Date.now() + 60000) throw new Error("The payment date cannot be in the future.");
   return transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
+    if (p.commandId) {
+      const previous = await (await collection("payments")).findOne({ _id: p.commandId }, { session: s });
+      if (previous) {
+        if (previous.org !== a.org || previous.bookingId !== booking._id || previous.submittedById !== a.id ||
+            previous.amountMinor !== p.amountMinor || previous.currency !== p.currency ||
+            previous.receivedAt !== p.receivedAt || previous.method !== p.method || previous.reference !== p.reference)
+          throw new Error("409: This payment request was already submitted. Check the payment history before recording it again.");
+        return previous._id;
+      }
+    }
     if (booking.paymentTracking === false) throw new Error("Payments are not tracked for this booking.");
+    if (booking.status === "Cancelled") {
+      if (a.role !== "owner") throw new Error("403: Only the Owner can record a remaining cancellation fee.");
+      const pending = await (await collection("payments")).find({
+        org: a.org, bookingId: booking._id, status: "Pending verification",
+      }, { session: s, projection: { amountMinor: 1 } }).toArray();
+      const available = (booking.outstandingMinor || 0) - pending.reduce((sum, row) => sum + Number(row.amountMinor || 0), 0);
+      if (p.amountMinor > available) throw new Error("The payment exceeds the remaining cancellation fee available to record.");
+    }
+    if (p.currency !== booking.currency) throw new Error("Choose the booking currency.");
+    if (booking.financialClosed) throw new Error("Reopen this booking before recording a payment.");
     const evidence = p.evidenceBase64
       ? Buffer.from(p.evidenceBase64, "base64")
       : null;
@@ -563,7 +636,7 @@ export async function submitPayment(a: Actor, input: unknown) {
           "409: This transaction reference is already recorded. Review the existing payment.",
         );
     }
-    const paymentId = id();
+    const paymentId = p.commandId || id();
     let evidenceId = "";
     if (evidence) {
       evidenceId = id();
@@ -599,7 +672,7 @@ export async function submitPayment(a: Actor, input: unknown) {
         receivedAt: p.receivedAt,
         method: p.method,
         reference: p.reference,
-        ...(p.reference ? { referenceKey: p.reference.toLowerCase() } : {}),
+        referenceKey: p.reference ? p.reference.toLowerCase() : ` no reference:${paymentId}`,
         payerName: p.payerName,
         note: p.note,
         evidenceId,
@@ -689,12 +762,12 @@ export async function decidePayment(a: Actor, input: unknown) {
         $set: {
           status: p.decision,
           verificationReason: p.reason,
+          ...(p.decision === "Rejected" ? { referenceKey: ` rejected:${payment._id}` } : {}),
           verifiedById: a.id,
           verifiedByName: a.name,
           verifiedAt: now(),
           updatedAt: now(),
         },
-        ...(p.decision === "Rejected" ? { $unset: { referenceKey: "" } } : {}),
         $inc: { version: 1 },
       },
       { session: s },
@@ -839,7 +912,7 @@ export async function decidePayment(a: Actor, input: unknown) {
                 : totals.verifiedPaidMinor
                   ? "Partially paid"
                   : "Unpaid",
-          status: booking.operationsReleased
+          status: booking.operationsReleased || ["Cancelled", "Trip completed"].includes(booking.status)
             ? booking.status
             : advanceMet
               ? "Ready for operations release"
@@ -850,7 +923,7 @@ export async function decidePayment(a: Actor, input: unknown) {
       },
       { session: s },
     );
-    if (advanceMet && !booking.operationsReleased) {
+    if (advanceMet && !booking.operationsReleased && !["Cancelled", "Trip completed"].includes(booking.status)) {
       const owners = await (
         await collection("staff")
       )
@@ -934,7 +1007,7 @@ export async function releaseOperations(a: Actor, input: unknown) {
       );
       if (!invoice) throw new Error("Issue the customer invoice before releasing operations.");
       const advanceMet = booking.verifiedPaidMinor >= booking.requiredAdvanceMinor;
-      if ((!advanceMet || booking.requiredAdvanceMinor === 0) && !p.overrideReason)
+      if ((!advanceMet || (!booking.pricedPackage && !booking.optionalAdvance && booking.requiredAdvanceMinor === 0)) && !p.overrideReason)
         throw new Error("Add the Owner's release reason when advance is insufficient or zero.");
     }
     const uniqueAssignees = [...new Set(p.operationsAssigneeIds)];
@@ -1062,6 +1135,7 @@ export async function voidInvoice(a: Actor, input: unknown) {
     if (invoice.status !== "Issued")
       throw new Error("Only an issued invoice can be voided.");
     const booking = await bookingAccess(a, invoice.bookingId, s);
+    if (booking.status === "Cancelled") throw new Error("Open Booking changes to adjust an invoice for a cancelled booking.");
     const verified = await (
       await collection("payments")
     ).countDocuments(
@@ -1157,6 +1231,7 @@ export async function amendAdvance(a: Actor, input: unknown) {
     .parse(input);
   return transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
+    if (booking.status === "Cancelled") throw new Error("A cancelled booking cannot change its advance.");
     if (booking.paymentTracking === false) throw new Error("Payments are not tracked for this booking.");
     const amendment = {
       id: id(),
@@ -1179,7 +1254,7 @@ export async function amendAdvance(a: Actor, input: unknown) {
             : booking.verifiedPaidMinor
               ? "Partially paid"
               : "Unpaid",
-          status: booking.operationsReleased
+          status: booking.operationsReleased || ["Cancelled", "Trip completed"].includes(booking.status)
             ? booking.status
             : advanceMet
               ? "Ready for operations release"
@@ -1285,7 +1360,7 @@ export async function reversePayment(a: Actor, input: unknown) {
               ? "Partially paid"
               : "Unpaid",
           financialException: booking.operationsReleased,
-          status: booking.operationsReleased
+          status: booking.operationsReleased || ["Cancelled", "Trip completed"].includes(booking.status)
             ? booking.status
             : advanceMet
               ? "Ready for operations release"

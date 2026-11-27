@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -83,14 +83,14 @@ export function Operations({
   const [tab, setTab] = useState<
     "bookings" | "suppliers" | "vehicles" | "incidents"
   >("bookings");
-  async function run(action: string, data: any) {
+  async function run(action: string, data: any, onError = fail) {
     setBusy(true);
     try {
       await api(action, data);
       await reload();
       return true;
     } catch (error) {
-      fail((error as Error).message);
+      onError((error as Error).message);
       return false;
     } finally {
       setBusy(false);
@@ -622,7 +622,22 @@ function Vehicles({ s, busy, run }: any) {
   );
 }
 
-function BookingOperations({ s, booking, busy, run, close }: any) {
+function BookingOperations({ s, booking, busy, run: submit, close }: any) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const panel = dialog.current;
+    panel?.showModal();
+    return () => panel?.close();
+  }, []);
+
+  function run(action: string, data: unknown) {
+    setError("");
+    return submit(action, data, setError);
+  }
+
   const arrangements = s.arrangements.filter(
     (x: Row) => x.bookingId === booking._id,
   );
@@ -643,112 +658,118 @@ function BookingOperations({ s, booking, busy, run, close }: any) {
     "services" | "trips" | "ready" | "documents"
   >("services");
   return (
-    <div className="drawer-scrim">
-      <aside className="detail-drawer ops-drawer">
+    <dialog ref={dialog} className="ops-drawer" aria-labelledby={titleId} onCancel={(event) => {
+      event.preventDefault();
+      close();
+    }}>
+      <header className="ops-drawer-header">
         <div className="drawer-head">
           <div>
             <p className="eyebrow">{booking.bookingNumber}</p>
-            <h2>{booking.destination || "Trip operations"}</h2>
+            <h2 id={titleId}>{booking.destination || "Trip coordination"}</h2>
             <small>{booking.status}</small>
           </div>
-          <button className="icon-button" onClick={close}>
+          <button type="button" className="icon-button" aria-label="Close trip details" onClick={close}>
             <X />
           </button>
         </div>
-        <div className="drawer-tabs">
-          {[
-            ["services", "Services"],
-            ["trips", "Trip plan"],
-            ["ready", "Readiness"],
-            ["documents", "Documents"],
-          ].map(([id, label]) => (
-            <button
-              key={id}
-              className={section === id ? "active" : ""}
-              onClick={() => setSection(id as any)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        {!readiness.length && (
-          <div className="banner action-banner">
-            <span>Start the simple readiness checklist for this booking.</span>
-            <button
-              className="button primary"
-              disabled={busy}
-              onClick={() =>
-                run("operations-initialize", { bookingId: booking._id })
-              }
-            >
-              <ClipboardCheck /> Start setup
-            </button>
-          </div>
-        )}
-        {section === "services" && (
-          <><div className="banner action-banner">
-            <span>Reuse stays and transport from the accepted package as draft services.</span>
-            <button className="button secondary" disabled={busy || ["Cancelled", "Trip completed"].includes(booking.status)}
-              onClick={() => run("operations-copy-package", { bookingId: booking._id })}>Copy package services</button>
-          </div><ArrangementSection
-            s={s}
-            booking={booking}
-            rows={arrangements}
-            busy={busy}
-            run={run}
-          /></>
-        )}
-        {section === "trips" && (
-          <TripSection
-            s={s}
-            booking={booking}
-            rows={trips}
-            staff={operationsStaff}
-            busy={busy}
-            run={run}
-          />
-        )}
-        {section === "ready" && (
-          <ReadinessSection
-            booking={booking}
-            rows={readiness}
-            busy={busy}
-            run={run}
-          />
-        )}
-        {section === "documents" && (
-          <DocumentsSection
-            booking={booking}
-            arrangements={arrangements}
-            documents={documents}
-            travelDocuments={travelDocuments}
-            busy={busy}
-            run={run}
-          />
-        )}
-        <div className="completion-card">
-          <div>
-            <b>Finish the trip</b>
-            <p>
-              Available only after services, trip segments, readiness and
-              incidents are resolved.
-            </p>
-          </div>
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </header>
+      <div className="drawer-tabs">
+        {[
+          ["services", "Services"],
+          ["trips", "Trip plan"],
+          ["ready", "Readiness"],
+          ["documents", "Documents"],
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={section === id}
+            className={section === id ? "active" : ""}
+            onClick={() => setSection(id as any)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {!readiness.length && (
+        <div className="banner action-banner">
+          <span>Start the simple readiness checklist for this booking.</span>
           <button
             className="button primary"
-            disabled={busy || booking.status === "Trip completed"}
+            disabled={busy}
             onClick={() =>
-              run("trip-complete", {
-                bookingId: booking._id,
-                version: booking.version,
-              })
+              run("operations-initialize", { bookingId: booking._id })
             }
           >
-            <Flag /> Mark trip completed
+            <ClipboardCheck /> Start setup
           </button>
         </div>
-      </aside>
-    </div>
+      )}
+      {section === "services" && (
+        <><div className="banner action-banner">
+          <span>Reuse stays and transport from the accepted package as draft services.</span>
+          <button className="button secondary" disabled={busy || ["Cancelled", "Trip completed"].includes(booking.status)}
+            onClick={() => run("operations-copy-package", { bookingId: booking._id })}>Copy package services</button>
+        </div><ArrangementSection
+          s={s}
+          booking={booking}
+          rows={arrangements}
+          busy={busy}
+          run={run}
+        /></>
+      )}
+      {section === "trips" && (
+        <TripSection
+          s={s}
+          booking={booking}
+          rows={trips}
+          staff={operationsStaff}
+          busy={busy}
+          run={run}
+        />
+      )}
+      {section === "ready" && (
+        <ReadinessSection
+          booking={booking}
+          rows={readiness}
+          busy={busy}
+          run={run}
+        />
+      )}
+      {section === "documents" && (
+        <DocumentsSection
+          booking={booking}
+          arrangements={arrangements}
+          documents={documents}
+          travelDocuments={travelDocuments}
+          busy={busy}
+          run={run}
+        />
+      )}
+      <div className="completion-card">
+        <div>
+          <b>Finish the trip</b>
+          <p>
+            Available only after services, trip segments, readiness and
+            incidents are resolved.
+          </p>
+        </div>
+        <button
+          className="button primary"
+          disabled={busy || booking.status === "Trip completed"}
+          onClick={() =>
+            run("trip-complete", {
+              bookingId: booking._id,
+              version: booking.version,
+            })
+          }
+        >
+          <Flag /> Mark trip completed
+        </button>
+      </div>
+    </dialog>
   );
 }
 

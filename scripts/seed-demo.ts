@@ -1,4 +1,6 @@
 import { client, collection, indexes, org } from "../src/server/db";
+import { seedBookedPackage } from "./demo-booked-package";
+import { resetDemoQuotations } from "./reset-demo-quotations";
 import { demoPackages } from "./demo-packages";
 
 const iso = (offsetDays = 0, hour = 10) => {
@@ -33,25 +35,9 @@ const fixtures = [
   ["isha", "Isha Kapoor", "+919900000122", "isha.demo@example.test", "Amritsar", "New", 16],
 ] as const;
 
-async function main() {
-  if (process.env.APP_ENV !== "development" || !process.argv.includes("--confirm-demo")) {
-    throw new Error("Demo seed is development-only. Set APP_ENV=development and use the db:seed-demo script.");
-  }
-  await indexes();
-  const agency = org();
-  const staff = await collection("staff");
-  const assignee =
-    (await staff.findOne({ org: agency, role: "sales", status: "active" })) ||
-    (await staff.findOne({ org: agency, role: "owner", status: "active" }));
-  if (!assignee) throw new Error("Activate an Owner or Sales account before adding demo data.");
-
-  const customers = await collection("customers");
-  const enquiries = await collection("enquiries");
-  const tasks = await collection("tasks");
-  const notifications = await collection("notifications");
-  const createdAt = iso(-1);
-
-  await (await collection("quoteTemplates")).bulkWrite(demoPackages.map(({ key, ...template }) => ({
+async function seedPackages(agency: string, createdAt: string, replaceBali = false) {
+  const templates = await collection("quoteTemplates");
+  await templates.bulkWrite(demoPackages.map(({ key, ...template }) => ({
     updateOne: {
       filter: { _id: `demo:package:${key}`, org: agency },
       update: { $setOnInsert: {
@@ -60,6 +46,48 @@ async function main() {
       upsert: true,
     },
   })));
+  if (replaceBali) {
+    const bali = demoPackages.find(template => template.key === "bali");
+    if (!bali) throw new Error("Bali demo template is missing.");
+    await templates.updateOne({ _id: "demo:package:bali", org: agency, demoSeed: true }, {
+      $set: { name: bali.name, destination: bali.destination, content: bali.content, updatedAt: createdAt },
+      $inc: { version: 1 },
+    });
+  }
+}
+
+async function main() {
+  if (process.env.APP_ENV !== "development" || !process.argv.includes("--confirm-demo")) {
+    throw new Error("Demo seed is development-only. Set APP_ENV=development and use the db:seed-demo script.");
+  }
+  const agency = org();
+  if (process.argv.includes("--packages-only")) {
+    await seedPackages(agency, new Date().toISOString(), process.argv.includes("--replace-bali-template"));
+    console.log(`Seeded ${demoPackages.length} demo package templates.`);
+    return;
+  }
+  await indexes();
+  if (!process.argv.includes("--reset-quotations")) await seedPackages(agency, iso(-1));
+  const staff = await collection("staff");
+  const assignee =
+    (await staff.findOne({ org: agency, role: "sales", status: "active" })) ||
+    (await staff.findOne({ org: agency, role: "owner", status: "active" }));
+  if (!assignee) throw new Error("Activate an Owner or Sales account before adding demo data.");
+  if (process.argv.includes("--reset-quotations")) {
+    const owner = await staff.findOne({ org: agency, role: "owner", status: "active" });
+    if (!owner) throw new Error("Activate an Owner before resetting demo quotations.");
+    const result = await resetDemoQuotations(agency, assignee, owner);
+    console.log(JSON.stringify(result));
+    return;
+  }
+
+  const customers = await collection("customers");
+  const enquiries = await collection("enquiries");
+  const tasks = await collection("tasks");
+  const notifications = await collection("notifications");
+  const createdAt = iso(-1);
+
+
 
   await customers.bulkWrite(
     fixtures.map(([key, name, phone, email]) => ({
@@ -179,6 +207,9 @@ async function main() {
     { upsert: true },
   );
 
+  const owner = await staff.findOne({ org: agency, role: "owner", status: "active" });
+  if (owner) await seedBookedPackage(agency, assignee, owner);
+  console.log(owner ? "Kerala return trip (demo): revised package, draft invoice and two sample payments." : "Activate an Owner to include the booked package demo.");
   console.log(`Demo data ready for ${assignee.name}: ${fixtures.length} customers, ${fixtures.length} enquiries and ${fixtures.length - 1} tasks.`);
   console.log("The script is idempotent and never overwrites an existing demo record.");
   console.log(`Package templates ready: ${demoPackages.length}.`);

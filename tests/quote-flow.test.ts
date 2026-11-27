@@ -142,6 +142,48 @@ describe("quotation workflow integration", () => {
     await expect(quote.saveQuote(team, content, id, 3)).rejects.toThrow("not assigned");
   });
 
+  it("requires confirmation before applying a different destination template", async () => {
+    const enquiries = await dbmod.collection("enquiries");
+    const original = await enquiries.findOne({ _id: "enquiry-1" });
+    await enquiries.insertOne({ ...original, _id: "destination-override", destination: "Wayanad" });
+    const quoteId = await quote.requestQuote(sales, { enquiryId: "destination-override", requestedDueAt: due });
+    const quotes = await dbmod.collection("quotes");
+    const draft = await quotes.findOne({ _id: quoteId });
+    const templateId = await quote.saveTemplate(owner, { name: "Bali test", destination: "Bali",
+      content: { ...draft.content, destinations: "Bali", title: "Bali test package" } });
+    const apply = { quoteId, version: draft.version, templateId };
+    await expect(quote.applyTemplate(sales, apply)).rejects.toThrow("Confirm changing this quotation from Wayanad to Bali");
+    await expect(quote.applyTemplate(sales, { ...apply, confirmDestination: "Kashmir" })).rejects.toThrow("Confirm changing");
+    await quote.applyTemplate(sales, { ...apply, confirmDestination: "Bali" });
+    expect(await quotes.findOne({ _id: quoteId })).toMatchObject({ content: { destinations: "Bali", title: "Bali test package", adults: draft.content.adults } });
+    expect((await enquiries.findOne({ _id: "destination-override" })).destination).toBe("Wayanad");
+  });
+
+  it("keeps a returned quote waiting through edits and template changes until Sales sends it back", async () => {
+    const enquiries = await dbmod.collection("enquiries");
+    const original = await enquiries.findOne({ _id: "enquiry-1" });
+    await enquiries.insertOne({ ...original, _id: "returned-quote-enquiry" });
+    const quoteId = await quote.requestQuote(sales, { enquiryId: "returned-quote-enquiry", requestedDueAt: due });
+    const quotes = await dbmod.collection("quotes");
+    const start = await quotes.findOne({ _id: quoteId });
+    await quote.returnQuote(owner, { quoteId, version: start.version, reason: "Confirm room type", dueAt: due });
+    const returned = await quotes.findOne({ _id: quoteId });
+    await quote.saveQuote(sales, { ...returned.content, title: "Updated room plan" }, quoteId, returned.version);
+    const saved = await quotes.findOne({ _id: quoteId });
+    expect(saved).toMatchObject({ status: "Needs information", missingInformation: "Confirm room type" });
+    const templateId = await quote.saveTemplate(owner, { name: "Room plan", destination: saved.content.destinations, content: saved.content });
+    await quote.applyTemplate(sales, { quoteId, version: saved.version, templateId, replace: true });
+    const applied = await quotes.findOne({ _id: quoteId });
+    expect(applied).toMatchObject({ status: "Needs information" });
+    const resubmit = { quoteId, version: applied.version, note: "Room type confirmed", dueAt: due };
+    await quote.resubmitQuote(sales, resubmit);
+    await expect(quote.resubmitQuote(sales, resubmit)).rejects.toThrow("not waiting for information");
+    expect(await quotes.findOne({ _id: quoteId })).toMatchObject({ status: "Requested", missingInformation: "" });
+    expect(await (await dbmod.collection("notifications")).findOne({
+      _id: `quote-resubmit:${quoteId}:${applied.version}:${owner.id}`,
+    })).toMatchObject({ recordId: quoteId, recipient: owner.id });
+  });
+
   it("persists request, approval, PDF, sharing and exact-option acceptance", async () => {
     const quoteId = await quote.requestQuote(sales, {
       enquiryId: "enquiry-1",
@@ -246,6 +288,16 @@ describe("quotation workflow integration", () => {
     expect(
       await (await dbmod.collection("documents")).countDocuments({ quoteId }),
     ).toBe(1);
+    const document = await (await dbmod.collection("documents")).findOne({ quoteId });
+    expect(document).toMatchObject({ storage: "snapshot", quoteVersion: q.quoteVersion });
+    expect(document.data).toBeUndefined();
+    const { buildQuotePdf, brandedQuoteSnapshot } = await import("../src/server/quote-pdf");
+    const download = await buildQuotePdf(await brandedQuoteSnapshot(q.snapshot, q.org));
+    expect(Buffer.from(download.subarray(0, 5)).toString()).toBe("%PDF-");
+    expect(await (await dbmod.collection("quotes")).findOne({ _id: quoteId })).toMatchObject({ status: "Approved" });
+    await expect(quote.decideQuote(sales, { quoteId, version: q.version, decision: "Rejected",
+      decidedAt: new Date().toISOString(), channel: "Phone", reason: "Customer declined" }))
+      .rejects.toThrow("before the customer decision");
     const salesSnap = await crm.snapshot(sales);
     expect(
       salesSnap.quotes[0].content.options[0].internalCostMinor,
@@ -287,11 +339,13 @@ describe("quotation workflow integration", () => {
     const bookingId = await bookings.convertAcceptedQuote(sales, { quoteId });
     expect(await bookings.convertAcceptedQuote(sales, { quoteId })).toBe(bookingId);
     const booking = await (await dbmod.collection("bookings")).findOne({ _id: bookingId });
-    expect(booking).toMatchObject({ requiredAdvanceMinor: 0, paymentTracking: false, status: "Ready for coordination" });
+    expect(booking).toMatchObject({ requiredAdvanceMinor: 0, paymentTracking: true, status: "Ready for coordination" });
     const enquiryAfterBooking = await crm.enquiryActivity(sales, "enquiry-1");
     expect(enquiryAfterBooking).toMatchObject({ enquiry: { nextAction: "" }, bookingNextAction: "Start the service checklist" });
-    await expect(bookings.amendAdvance(owner, { bookingId, version: booking.version, amount: "5000", reason: "test" })).rejects.toThrow("not tracked");
-    await bookings.releaseOperations(owner, { bookingId, version: booking.version, coordinationMode: "direct", operationsAssigneeIds: [] });
+    await expect(bookings.releaseOperations(owner, { bookingId, version: booking.version, coordinationMode: "direct", operationsAssigneeIds: [] })).rejects.toThrow("Issue the customer invoice");
+    await bookings.issueInvoice(owner, {bookingId, bookingVersion: booking.version});
+    const issuedBooking = await (await dbmod.collection("bookings")).findOne({_id: bookingId});
+    await bookings.releaseOperations(owner, { bookingId, version: issuedBooking.version, coordinationMode: "direct", operationsAssigneeIds: [] });
     const operations = await import("../src/server/operations");
     expect(await operations.copyPackageServices(sales, { bookingId })).toBe(2);
     expect(await operations.copyPackageServices(sales, { bookingId })).toBe(0);
@@ -322,4 +376,102 @@ describe("quotation workflow integration", () => {
       ).stage,
     ).toBe("Won");
   }, 60000);
+
+  it("seeds one repeat trip, revises the booked package and keeps verified money on the same booking", async () => {
+    const { seedBookedPackage } = await import("../scripts/demo-booked-package");
+    const bookings = await import("../src/server/bookings");
+    const customers = await dbmod.collection("customers");
+    await customers.insertOne({_id:"demo:customer:ananya",org:owner.org,version:1,demoSeed:true,name:"Sample customer",phone:"+919000000001"});
+    const staff = await dbmod.collection("staff");
+    const args = [owner.org, await staff.findOne({_id:sales.id}), await staff.findOne({_id:owner.id})] as const;
+    await seedBookedPackage(...args);
+    await seedBookedPackage(...args);
+    const prefix = "demo:" + owner.org + ":priced-package";
+    const bookingId = prefix + ":booking";
+    const rows = await dbmod.collection("bookings");
+    const invoices = await dbmod.collection("invoices");
+    expect(await rows.countDocuments({quoteGroupId:prefix})).toBe(1);
+    const original = await rows.findOne({_id:bookingId});
+    expect(original).toMatchObject({totalMinor:4200000, verifiedPaidMinor:500000, outstandingMinor:3700000});
+    const versionId = await quote.reviseQuote(owner,{quoteId:original.quoteId,reason:"Add a day trip"});
+    const changed = await rows.findOne({_id:bookingId});
+    await expect(bookings.issueInvoice(owner,{bookingId,bookingVersion:changed.version})).rejects.toThrow("Finish the package change");
+    const quotes = await dbmod.collection("quotes");
+    let draft = await quotes.findOne({_id:versionId});
+    draft.content.options[0].priceItems.push({name:"Day trip",amount:"3000"});
+    await quote.saveQuote(owner,draft.content,versionId,draft.version);
+    draft = await quotes.findOne({_id:versionId});
+    await quote.approveQuote(owner,{quoteId:versionId,version:draft.version});
+    draft = await quotes.findOne({_id:versionId});
+    await quote.shareQuote(sales,{quoteId:versionId,version:draft.version,channel:"Printed",sharedAt:new Date().toISOString(),followUpAt:""});
+    draft = await quotes.findOne({_id:versionId});
+    await quote.decideQuote(sales,{quoteId:versionId,version:draft.version,decision:"Accepted",decidedAt:new Date().toISOString(),channel:"Phone",reference:"Fictional confirmation"});
+    const updated = await rows.findOne({_id:bookingId});
+    expect(updated).toMatchObject({quoteId:versionId,quoteVersion:3,totalMinor:4500000,verifiedPaidMinor:500000,outstandingMinor:4000000,packageChangePending:false});
+    expect(await invoices.findOne({bookingId})).toMatchObject({status:"Draft",totalMinor:4500000});
+    expect(await bookings.convertAcceptedQuote(sales,{quoteId:versionId})).toBe(bookingId);
+    expect(await (await dbmod.collection("bookingAgreementHistory")).countDocuments({bookingId})).toBe(1);
+    await bookings.issueInvoice(owner,{bookingId,bookingVersion:updated.version});
+    await expect(quote.reviseQuote(owner,{quoteId:versionId,reason:"Another change"})).rejects.toThrow("Booking changes");
+    expect(await (await dbmod.collection("payments")).countDocuments({bookingId,invoiceId:prefix+":invoice"})).toBe(2);
+  },60000);
+
+  it("shares a package without dates or prices and requires a priced revision for booking", async () => {
+    const enquiries = await dbmod.collection("enquiries");
+    const source = await enquiries.findOne({_id:"enquiry-1"});
+    await enquiries.insertOne({...source, _id:"enquiry-open-dates", stage:"Gathering details", dateMode:"Unknown",
+      departure:null, returnDate:null, travelPreference:null, services:"Sightseeing"});
+    const quoteId = await quote.requestQuote(sales,{enquiryId:"enquiry-open-dates",requestedDueAt:due});
+    const quotes = await dbmod.collection("quotes");
+    let row = await quotes.findOne({_id:quoteId});
+    expect(row.content.inclusions).toContain("Services listed in this package, subject to availability.");
+    expect(row.content.dateLabel).toBe("");
+    await quote.saveQuote(owner,{...row.content, dateLabel: null, services:["Activities"], showPrices:false},quoteId,row.version);
+    row = await quotes.findOne({_id:quoteId});
+    await quote.approveQuote(owner,{quoteId,version:row.version});
+    row = await quotes.findOne({_id:quoteId});
+    expect(row).toMatchObject({status:"Approved",pdfStatus:"Ready",snapshot:{content:{validUntil:"",showPrices:false}}});
+    await quote.expireQuotes();
+    row = await quotes.findOne({_id:quoteId});
+    expect(row.status).toBe("Approved");
+    await quote.shareQuote(sales,{quoteId,version:row.version,channel:"Printed",sharedAt:new Date().toISOString(),followUpAt:""});
+    row = await quotes.findOne({_id:quoteId});
+    await expect(quote.decideQuote(sales,{quoteId,version:row.version,decision:"Accepted",decidedAt:new Date().toISOString(),channel:"Phone",reference:"Demo"}))
+      .rejects.toThrow("Add and share a price");
+    await quote.decideQuote(sales,{quoteId,version:row.version,decision:"Changes requested",decidedAt:new Date().toISOString(),channel:"Phone",reason:"Confirm travel dates"});
+    expect((await quotes.findOne({_id:quoteId})).status).toBe("Changes requested");
+  },60000);
+
+  it("refreshes development quotations twice without duplicating a customer, booking, or payment", async () => {
+    const { resetDemoQuotations } = await import("../scripts/reset-demo-quotations");
+    const oldEnvironment = process.env.APP_ENV;
+    process.env.APP_ENV = "development";
+    try {
+      const customers = await dbmod.collection("customers");
+      const enquiries = await dbmod.collection("enquiries");
+      for (const name of ["neha", "sneha", "dev", "aditi", "tanya", "divya", "vikram", "sanjay", "lakshmi"]) {
+        const data = { org: owner.org, version: 1, demoSeed: true };
+        const customerId = "demo:customer:" + name;
+        await customers.insertOne({ ...data, _id: customerId, name });
+        await enquiries.insertOne({ ...data, _id: "demo:enquiry:" + name, customerId });
+      }
+      const staff = await dbmod.collection("staff");
+      const salesRow = await staff.findOne({ _id: sales.id });
+      const ownerRow = await staff.findOne({ _id: owner.id });
+      const count = await customers.countDocuments({ org: owner.org });
+      const first = await resetDemoQuotations(owner.org, salesRow, ownerRow);
+      const second = await resetDemoQuotations(owner.org, salesRow, ownerRow);
+      expect(first.createdQuotes).toBe(11);
+      expect(second.statuses).toMatchObject({ Accepted: 2, Sent: 1, Superseded: 1, Expired: 1, "Changes requested": 1 });
+      expect(await customers.countDocuments({ org: owner.org })).toBe(count);
+      const booking = await (await dbmod.collection("bookings")).findOne({ org: owner.org });
+      expect(await (await dbmod.collection("quotes")).findOne({ _id: booking.quoteId })).toMatchObject({ status: "Accepted", quoteVersion: 2 });
+      expect(await (await dbmod.collection("invoices")).countDocuments({ org: owner.org })).toBe(1);
+      expect(await (await dbmod.collection("payments")).countDocuments({ org: owner.org, bookingId: booking._id })).toBe(2);
+      expect(await (await dbmod.collection("documents")).countDocuments({ org: owner.org, data: { $exists: true } })).toBe(0);
+    } finally {
+      if (oldEnvironment === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = oldEnvironment;
+    }
+  }, 90000);
 });

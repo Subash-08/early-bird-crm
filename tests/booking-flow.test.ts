@@ -180,6 +180,25 @@ describe("Phase 3 booking and verified advance", () => {
       active: true,
       includeTravelSummary: true,
     });
+    await expect(bookingApi.previewBookingInvoice(sales, bookingId)).rejects.toThrow("Owner access");
+    const proof = await bookingApi.previewBookingInvoice(owner, bookingId);
+    expect(Buffer.from(proof.subarray(0, 5)).toString()).toEqual("%PDF-");
+    const draft = await (await dbmod.collection("invoices")).findOne({ bookingId });
+    expect(draft).toMatchObject({ status: "Draft" });
+    expect(draft.invoiceNumber).toBeUndefined();
+    const { saveInvoiceDraft } = await import("../src/server/invoices");
+    const draftUpdate = {
+      invoiceId: draft._id, bookingId, version: draft.version, taxMode: "No GST",
+      copyLabels: ["Customer copy"],
+      payer: { name: "Updated invoice buyer", billingAddress: "Invoice billing address", phone: "+919876543210", taxId: "", deliveryAddress: "" },
+      lines: [{ id: "inline-charge", kind: "Charge", description: "Edited package particulars", quantity: "1", unitPrice: String(booking.totalMinor / 100), gstRate: 0 }],
+    };
+    await expect(saveInvoiceDraft(sales, draftUpdate)).rejects.toThrow("Owner access");
+    await saveInvoiceDraft(owner, draftUpdate);
+    expect(await (await dbmod.collection("bookings")).findOne({ _id: bookingId }))
+      .toMatchObject({ payer: { name: "Updated invoice buyer", billingAddress: "Invoice billing address" } });
+    await expect(saveInvoiceDraft(owner, draftUpdate)).rejects.toThrow("Invoice changed");
+    booking = await (await dbmod.collection("bookings")).findOne({ _id: bookingId });
     await bookingApi.issueInvoice(owner, {
       bookingId,
       bookingVersion: booking.version,
@@ -197,7 +216,7 @@ describe("Phase 3 booking and verified advance", () => {
       bookingId,
       amount: "4000",
       currency: "INR",
-      receivedAt: "2027-01-02T10:00:00.000Z",
+      receivedAt: new Date().toISOString(),
       method: "UPI",
       reference: "UPI-PART-1",
       payerName: "Test Couple",
@@ -232,7 +251,7 @@ describe("Phase 3 booking and verified advance", () => {
       bookingId,
       amount: "6000",
       currency: "INR",
-      receivedAt: "2027-01-03T10:00:00.000Z",
+      receivedAt: new Date().toISOString(),
       method: "Bank transfer",
       reference: "BANK-PART-2",
       payerName: "Test Couple",
@@ -260,7 +279,7 @@ describe("Phase 3 booking and verified advance", () => {
         bookingId,
         amount: "100",
         currency: "INR",
-        receivedAt: "2027-01-03T10:00:00.000Z",
+        receivedAt: new Date().toISOString(),
         method: "UPI",
         reference: "BANK-PART-2",
         payerName: "Test Couple",

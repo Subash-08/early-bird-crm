@@ -1,5 +1,5 @@
 import { actor } from "@/server/auth";
-import { reportCsv, reportData, reportXlsx } from "@/server/reports";
+import { reportData } from "@/server/reports";
 import { customerRegister, exportCustomerRegister } from "@/server/customer-register";
 import { indiaInput } from "@/lib/workspace-time";
 import { Readable } from "node:stream";
@@ -32,6 +32,7 @@ export async function GET(request: Request) {
         "Content-Disposition": `attachment; filename="earlybird-customer-register-${stamp}.${format}"`,
       } });
     }
+    if ((url.searchParams.get("format") || "json") !== "json") return Response.json({ error: "Downloads are available in Customer & trip register." }, { status: 400 });
     const report = await reportData(user, {
       from: url.searchParams.get("from") || "",
       to: url.searchParams.get("to") || "",
@@ -40,24 +41,6 @@ export async function GET(request: Request) {
       source: url.searchParams.get("source") || "",
       destination: url.searchParams.get("destination") || "",
     });
-    const format = url.searchParams.get("format") || "json";
-    const stamp = new Date().toISOString().slice(0, 10);
-    if (format === "csv")
-      return new Response(reportCsv(report), {
-        headers: {
-          "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": `attachment; filename="earlybird-report-${stamp}.csv"`,
-          "Cache-Control": "private, no-store",
-        },
-      });
-    if (format === "xlsx")
-      return new Response(await reportXlsx(report), {
-        headers: {
-          "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          "Content-Disposition": `attachment; filename="earlybird-report-${stamp}.xlsx"`,
-          "Cache-Control": "private, no-store",
-        },
-      });
     return Response.json(report, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return failure(error);

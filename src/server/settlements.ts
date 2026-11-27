@@ -156,7 +156,15 @@ export async function submitBookingChange(a: Actor, input: unknown) {
     const arrangements = await rows("arrangements", a, b._id, s), segments = await rows("tripSegments", a, b._id, s);
     if (p.arrangementIds.some(id => !arrangements.some(r => r._id === id)) || p.segmentIds.some(id => !segments.some(r => r._id === id)) || p.travellerIds.some(id => !b.travellers?.some((r: Row) => r.id === id))) throw new Error("Choose only services, trips and travellers from this booking.");
     if (p.kind === "Partial cancellation" && !p.arrangementIds.length && !p.segmentIds.length && !p.travellerIds.length) throw new Error("Choose the affected service, trip or traveller.");
-    if (p.kind === "Partial cancellation" && p.travellerIds.length === b.travellers?.length) throw new Error("Use full cancellation when all travellers cancel.");
+    if (p.kind !== "Amendment" && cents(p.newTotal) > b.totalMinor)
+      throw new Error("The cancellation amount cannot exceed the agreed booking total.");
+    const activeTravellers = (b.travellers || []).filter((traveller: Row) => !traveller.cancelled);
+    if (p.kind === "Partial cancellation" && p.travellerIds.length) {
+      const selected = new Set(p.travellerIds);
+      if (selected.size !== p.travellerIds.length || p.travellerIds.some(id => !activeTravellers.some((traveller: Row) => traveller.id === id)))
+        throw new Error("Select each affected active traveller once.");
+      if (selected.size === activeTravellers.length) throw new Error("Use full cancellation when all travellers cancel.");
+    }
     if (p.kind !== "Amendment" && (p.newStart || p.newEnd)) throw new Error("Use an amendment to change travel dates.");
     await changes.insertOne({ ...p, _id: key, org: a.org, version: 1, newTotalMinor: cents(p.newTotal), previousTotalMinor: b.totalMinor, previousStart: b.serviceStart, previousEnd: b.serviceEnd,
       status: "Pending review", submittedById: a.id, submittedByName: a.name, createdAt: now() }, { session: s });
@@ -232,11 +240,12 @@ export async function confirmBookingChange(a: Actor, input: unknown) {
 }
 
 async function syncTasks(a: Actor, b: Row, s: ClientSession) {
+  if (b.paymentTracking === false) return;
   const entries = await rows("settlementEntries", a, b._id, s), payments = await rows("payments", a, b._id, s);
   const totals = settlementTotals(b, entries, payments);
   await (await collection("tasks")).updateMany({ org: a.org, bookingId: b._id, _id: { $regex: "^settlement-due:" }, status: { $nin: ["Done", "Cancelled"] } }, { $set: { status: "Done" }, $inc: { version: 1 } }, { session: s });
   for (const item of totals.obligations.filter(t => t.remainingMinor > 0)) await task(a, b, `settlement-due:${item._id}`, `Follow up ${item.kind.toLowerCase()}: ${item.reference}`, b.ownerId || a.id, s, item.dueAt || now());
-  await (await collection("bookings")).updateOne({ _id: b._id, org: a.org }, { $set: { outstandingMinor: totals.outstandingMinor, unappliedCreditMinor: totals.customerCreditMinor, refundedMinor: totals.refundPaidMinor, settlementOutstanding: true } }, { session: s });
+  await (await collection("bookings")).updateOne({ _id: b._id, org: a.org }, { $set: { outstandingMinor: totals.outstandingMinor, unappliedCreditMinor: totals.customerCreditMinor, refundedMinor: totals.refundPaidMinor, refundPendingMinor: Math.max(0, totals.refundPendingMinor), settlementOutstanding: true } }, { session: s });
 }
 
 export async function settlementView(a: Actor, bookingId: string) {

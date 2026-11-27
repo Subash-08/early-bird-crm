@@ -4,6 +4,8 @@ Updated: 4 November 2026
 
 ## Current state
 
+Enquiries supports a filtered Excel download across every matching page, with the same search, status, source, lead and India-time last-updated date filters as the list. Exports use the agreed 13 columns, including enquiry creation date, assigned lead, next follow-up and remarks from enquiry notes/next action. Children keeps the saved count/ages text.
+
 Customer form, customer detail and the enquiry Trip tab support the same customer PAN and passport numbers. Booking People separately holds payer PAN and each traveller’s passport number. The customer detail page shows saved trip requirements, follow-up and linked enquiries/quotations with role-scoped history. The list and report show the current booking action instead of a stale Create booking prompt. Invoice settings renders a sample PDF with the issued-invoice renderer and supports previewing unsaved settings.
 
 Reports opens the Customer & trip register for Owner and Sales, with India-time creation-date filters and filtered or all-authorized CSV/XLSX export. Operations keeps its existing summary reports. Overview shows server-counted due and upcoming tasks, active enquiries and quotations, active bookings or assigned trips, and unread alerts. The dashboard and customer record open the exact role-scoped booking. Direct task and trip links do not depend on list pagination. Cloudinary and expanded historical imports are deferred.
@@ -70,3 +72,33 @@ Code-level reporting, export, administration, PWA, health and production validat
 ## Next safe step
 
 Follow `docs/complete-manual-acceptance-guide.md`. `npm run test:smoke` uses a disposable local database and production build on port 3105; it never seeds Atlas. Do not treat external activation gates or unfinished manual business acceptance as complete.
+
+## Priced travel packages and demo walkthrough
+
+New approvals freeze a priced itinerary. Versions retain one quotation number and a related EB-PKG reference. The Owner can revise the package before invoicing, including after customer acceptance. A revised agreement on a booked trip updates the same booking and archives the previous draft invoice and agreement. Issued invoices use Booking changes. New priced bookings track customer payments. Sales submits and the Owner verifies. The Trip coordination page is still needed for shared suppliers, vehicles and incidents. The register has compact CSV and Excel downloads. Summary reports are on screen.
+
+See [Priced package walkthrough](docs/priced-package-walkthrough.md) for sample amounts, setup and role checks. Database setup installs an invoice-number index that supports multiple unnumbered drafts per agency.
+
+A package may be requested with travel dates undecided and approved for sharing without dates, a validity deadline or a price. The Owner controls price visibility. A visible positive offer is required for acceptance and booking. New quotes get editable starter terms, and old drafts can fill empty terms on demand.
+
+New quotation approvals verify PDF rendering and store a document reference instead of PDF bytes. Downloads generate the file from the approved snapshot. Existing binary-backed quotations retain their original download path.
+
+The quotation editor reuses enquiry preferences and supports optional trip length, hotel nights, day pickup and duration, vehicle descriptions and local fees. The Bali demo template is undated and unpriced for Owner review. Quotation covers use private Vercel Blob. MongoDB stores the cover reference and metadata. Set a private store's BLOB_READ_WRITE_TOKEN in each environment that uses cover uploads. Approvals and downloads with a saved cover require access to that store.
+
+Set up the package creates an editable day table plus optional stay and transfer blocks from one action. Reopening setup expands the existing structure without deleting entered rows. The day table prints with repeated headers and supports plain-text bullet and numbered lists in formatted notes.
+
+The editable quotation document uses the same branded layout as preview and keeps native fields for structured values. Tiptap is loaded for the active narrative field. Its supported lists and text marks persist in the existing text fields and render in the quotation PDF. Use npm run db:seed-demo -- --packages-only --replace-bali-template to seed missing demo package templates and refresh only the seeded Bali template.
+
+Quotation template selection starts blank. A different destination requires explicit confirmation and changes only the quotation. Staff are warned before replacing package sections or losing unsaved edits. The current Bali-style PDF opens with quotation and hotel tables and uses Day / Pickup Time, Tour Details, and Meals columns.
+
+The development-only command npm run db:seed-demo -- --reset-quotations replaces all quotations for the configured development agency and their linked booking records in one transaction. Use it only for an agency containing sample records. It reuses the seeded customers and enquiries and rebuilds their quotation links, tasks, and a Kerala booking with invoice and payments.
+
+The quotation editor now uses a single package selling total, removable optional term sections and movable-by-placement custom note boxes. Empty legacy cover references are accepted. Customer PDFs retain legacy approved option data and show one amount for a single-price package.
+
+Quotation PDFs use the Early Bird Chennai letterhead when agency settings supply no address or contact. Development cover uploads use private local files under .earlybird/ when no Blob token is set. MongoDB still stores only the cover reference and metadata. Deployed cover uploads use private Vercel Blob and need BLOB_READ_WRITE_TOKEN. Local cover images are specific to the development computer.
+
+Quotation details place sending, customer replies, revision and booking handoff above the document. Downloading does not mark a version sent. Older copies are labelled Previous version and remain available through customer history. Saving a quote or applying a template while it needs information preserves that status until staff resubmit.
+
+Recording customer acceptance opens the new or existing booking; if the booking request fails, the accepted quote stays available for retry. Bookings link to a focused changes/cancellation screen. Draft invoice proofs use the issued layout with a draft title and do not issue or number a document. Customer payments and cancellation credits are tracked per booking. Payment review preserves cancelled and completed trip status.
+
+Invoice drafts now edit on a ruled invoice document with template-controlled columns, buyer/delivery fields, bank details and totals. Buyer edits persist to booking billing details transactionally with the draft. Inapplicable/zero tax components are omitted from new PDF rendering and positive uniform rates are labelled accurately. Invoice settings can load the supplied reference company/bank details for Owner review before saving; existing settings and tax rates are not silently replaced.

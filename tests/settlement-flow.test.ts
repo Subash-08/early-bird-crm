@@ -88,6 +88,39 @@ describe("Phase 5 live database workflows", () => {
     const view = await api.settlementView(owner, b); expect(view.booking.travellers[0].cancelled).toBe(true); expect(view.booking.travellers[1].lead).toBe(true);
     expect((await (await db.collection("arrangements")).findOne({ _id: `service-${b}` }))?.confirmationStatus).toBe("Confirmed");
   });
+  it("reviews late payments on a cancelled booking without reopening the trip or issuing an invoice", async () => {
+    const bookingId = await fixture();
+    const bookings = await db.collection("bookings");
+    await bookings.updateOne({ _id: bookingId }, { $set: {
+      operationsReleased: false, status: "Cancelled", outstandingMinor: 20000, totalMinor: 120000,
+    } });
+    const booking = await import("../src/server/bookings");
+    const payment = {
+      bookingId, commandId: command(), receivedAt: stamp, currency: "INR", method: "UPI", amount: "50",
+      payerName: "Test customer", evidenceName: "transfer.pdf", evidenceType: "application/pdf",
+      evidenceBase64: Buffer.from("%PDF-1.4").toString("base64"),
+    };
+    await expect(booking.submitPayment(sales, payment)).rejects.toThrow("Only the Owner");
+    await expect(booking.submitPayment(owner, { ...payment, amount: "201" })).rejects.toThrow("exceeds");
+    const first = await booking.submitPayment(owner, payment);
+    expect(await booking.submitPayment(owner, payment)).toBe(first);
+    const second = await booking.submitPayment(owner, { ...payment, commandId: command() });
+    expect(second).not.toBe(first);
+    await booking.decidePayment(owner, { paymentId: second, version: 1, decision: "Rejected", reason: "Wrong payment" });
+    await booking.decidePayment(owner, { paymentId: first, version: 1, decision: "Verified" });
+    const latest = await bookings.findOne({ _id: bookingId });
+    expect(latest).toMatchObject({ status: "Cancelled", outstandingMinor: 15000 });
+    await expect(booking.issueInvoice(owner, { bookingId, bookingVersion: latest!.version })).rejects.toThrow("cancelled booking");
+    const lastTraveller = {
+      bookingId, commandId: command(), kind: "Partial cancellation", reason: "Customer changed plans",
+      description: "Remove final person", newTotal: "100", effectiveDate: "2026-01-01",
+      travellerIds: ["t2"], serviceUsage: "No services used", supplierImpact: "Supplier review required",
+    };
+    const anotherId = await fixture();
+    await bookings.updateOne({ _id: anotherId }, { $set: { "travellers.0.cancelled": true } });
+    await expect(api.submitBookingChange(sales, { ...lastTraveller, bookingId: anotherId })).rejects.toThrow("Use full cancellation");
+  });
+
   it("reverses a payment once without deleting its record", async () => {
     const b = await fixture(), bill = await post(b, "Supplier bill", "600"), payment = await post(b, "Supplier payment", "200", { targetId: bill });
     await post(b, "Reversal", "200", { targetId: payment });

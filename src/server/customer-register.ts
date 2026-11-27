@@ -1,3 +1,4 @@
+import { packageReference } from "@/lib/package-reference";
 import ExcelJS from "exceljs";
 import { PassThrough, Readable } from "node:stream";
 import type { Document } from "mongodb";
@@ -7,6 +8,7 @@ import { registerSources, registerStages, registerStatuses } from "@/lib/custome
 import { indiaInput } from "@/lib/workspace-time";
 import { displayedNextAction } from "@/lib/booking-next-action";
 import { collection } from "./db";
+import { bookingFinanceLookups, bookingFinanceOverview } from "./booking-finance-overview";
 
 const date = z.union([z.literal(""), z.iso.date()]);
 const searchText = z.string().trim().max(100);
@@ -21,11 +23,11 @@ const customerProjection = { name: 1, phone: 1, email: 1, address: 1, language: 
 const enquiryProjection = { customerId: 1, assigneeId: 1, stage: 1, reviewNeeded: 1, source: 1, destination: 1, dateMode: 1,
   departure: 1, returnDate: 1, travelPreference: 1, budget: 1, budgetBasis: 1, adults: 1, childrenAges: 1, infants: 1,
   services: 1, serviceResponsibility: 1, hotelPreference: 1, rooms: 1, pickup: 1, dropoff: 1, specialRequirements: 1,
-  contactOutcome: 1, nextAction: 1, nextFollowUp: 1, firstContactCompletedAt: 1, createdAt: 1, updatedAt: 1 };
+  notes: 1, contactOutcome: 1, nextAction: 1, nextFollowUp: 1, firstContactCompletedAt: 1, createdAt: 1, updatedAt: 1 };
 const pageSize = 25;
 const literal = (term: string) => new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
 
-const columns = [
+const detailColumns = [
   ["Customer", "customer", 27], ["Phone", "phone", 19], ["Email", "email", 28], ["Address", "address", 32], ["Language", "language", 16],
   ["Record created (IST)", "createdAt", 22], ["Stage", "stage", 20], ["Status", "status", 24], ["Lead", "lead", 20], ["Source", "source", 16],
   ["Destination", "destination", 26], ["Travel date type", "dateMode", 18], ["From", "departure", 14], ["To", "returnDate", 14],
@@ -38,8 +40,45 @@ const columns = [
   ["Booking status", "bookingStatus", 24],
 ] as const;
 
+const columns = [
+  ["S.No.", "number", 21],
+  ["Customer name", "customer", 21],
+  ["Contact number", "phone", 21],
+  ["Enquiry date (IST)", "enquiryDate", 22],
+  ["Destination", "destination", 21],
+  ["Travel dates", "travelDates", 21],
+  ["Adults", "adults", 21],
+  ["Children and ages", "childrenAges", 21],
+  ["Infants", "infants", 21],
+  ["Assigned to", "lead", 21],
+  ["Source", "source", 21],
+  ["Enquiry stage", "stage", 21],
+  ["Booking status", "bookingStatus", 21],
+  ["Next follow-up (IST)", "nextFollowUp", 24],
+  ["Next action", "nextAction", 21],
+  ["Booking number", "bookingNumber", 21],
+  ["Services needed", "services", 21],
+  ["Last updated (IST)", "updatedAt", 22],
+  ["Remarks", "remarks", 21],
+  ["Quotation number", "quoteNumber", 21],
+  ["Package reference", "packageRef", 21],
+  ["Version", "quoteVersion", 21],
+  ["Invoice number", "invoiceNumber", 21], ["Invoice status", "invoiceStatus", 19], ["Currency", "bookingCurrency", 13],
+  ["Agreed amount", "agreedAmount", 20], ["Payments tracked", "paymentsTracked", 18], ["Received (verified)", "receivedAmount", 22],
+  ["Awaiting verification", "pendingAmount", 23], ["Balance due", "balanceAmount", 18], ["Other customer credit", "creditAmount", 22],
+  ["Approved refund due", "refundPendingAmount", 23], ["Refund paid", "refundedAmount", 18],
+] as const;
+
+const moneyColumns = new Set(["agreedAmount", "receivedAmount", "pendingAmount", "balanceAmount", "creditAmount", "refundPendingAmount", "refundedAmount"]);
+
 const time = (value?: string) => indiaInput(value).replace("T", " ");
 function outputRow(record: Document): Record<string, string | number | undefined> {
+  const quoteNumber = record.booking?.agreementSnapshot?.quoteNumber || record.quote?.quoteNumber;
+  const booking = record.booking;
+  const invoice = record.bookingInvoice?.[0];
+  const finance = record.financeBookingId && booking
+    ? bookingFinanceOverview({ ...booking, bookingPayments: record.bookingPayments, bookingRefunds: record.bookingRefunds })
+    : undefined;
   const values = {
     ...record, ...record.customerRecord,
     customer: record.customerRecord?.name || "Customer unavailable",
@@ -49,13 +88,27 @@ function outputRow(record: Document): Record<string, string | number | undefined
     firstContactAt: time(record.firstContactCompletedAt), nextFollowUp: time(record.nextFollowUp),
     nextAction: displayedNextAction(record.nextAction, record.booking?.status),
     lastActivityAt: time(record.activityRecord?.createdAt),
-    quoteNumber: record.quote?.quoteNumber, quoteTitle: record.quote?.content?.title, quoteStatus: record.quote?.status,
-    bookingNumber: record.booking?.bookingNumber, bookingStatus: record.booking?.status,
+    quoteNumber, packageRef: packageReference(quoteNumber), quoteVersion: record.booking?.quoteVersion ?? record.quote?.quoteVersion,
+    remarks: record.notes, enquiryDate: record.enquiryId ? time(record.createdAt) : "",
+    travelDates: [record.departure, record.returnDate].filter(Boolean).join(" to ") || record.travelPreference || record.dateMode, quoteTitle: record.quote?.content?.title, quoteStatus: record.quote?.status,
+    bookingNumber: booking?.bookingNumber, bookingStatus: booking?.status,
+    financeBookingId: record.financeBookingId,
+    invoiceNumber: finance ? invoice?.invoiceNumber : undefined,
+    invoiceStatus: finance ? (invoice?.status || booking?.invoiceStatus) : undefined,
+    bookingCurrency: finance?.currency, agreedAmount: finance ? finance.agreedMinor / 100 : undefined,
+    paymentsTracked: finance ? (finance.tracking ? "Yes" : "No") : undefined,
+    receivedAmount: finance?.tracking ? finance.verifiedMinor / 100 : undefined,
+    pendingAmount: finance?.tracking ? finance.pendingMinor / 100 : undefined,
+    balanceAmount: finance?.tracking ? finance.balanceMinor / 100 : undefined,
+    creditAmount: finance?.tracking ? Math.max(0, finance.creditMinor - finance.refundPendingMinor) / 100 : undefined,
+    refundPendingAmount: finance?.tracking ? finance.refundPendingMinor / 100 : undefined,
+    refundedAmount: finance?.tracking ? finance.refundedMinor / 100 : undefined,
   } as Record<string, string | number | undefined>;
   return {
     enquiryId: values.enquiryId,
     customerId: values.customerId,
-    ...Object.fromEntries(columns.map(([, key]) => [key, values[key]])),
+    financeBookingId: values.financeBookingId,
+    ...Object.fromEntries([...detailColumns, ...columns].map(([, key]) => [key, values[key]])),
   };
 }
 
@@ -86,8 +139,11 @@ function pipeline(actor: Actor, input: unknown, all: boolean) {
     } },
     { $project: enquiryProjection },
     lookup("customers", "customerId", "_id", "customerRows", customerProjection),
-    lookup("quotes", "_id", "enquiryId", "quoteRows", { quoteNumber: 1, status: 1, "content.title": 1 }, { quoteVersion: -1, updatedAt: -1, _id: -1 }),
-    lookup("bookings", "_id", "enquiryId", "bookingRows", { bookingNumber: 1, status: 1 }, { createdAt: -1, _id: -1 }),
+    lookup("quotes", "_id", "enquiryId", "quoteRows", { quoteVersion: 1, quoteNumber: 1, status: 1, "content.title": 1 }, { quoteVersion: -1, updatedAt: -1, _id: -1 }),
+    lookup("bookings", "_id", "enquiryId", "bookingRows", { bookingNumber: 1, status: 1, quoteVersion: 1,
+      "agreementSnapshot.quoteNumber": 1, salesAssigneeId: 1, currency: 1, totalMinor: 1, paymentTracking: 1, invoiceStatus: 1,
+      verifiedPaidMinor: 1, outstandingMinor: 1, unappliedCreditMinor: 1, refundedMinor: 1, refundPendingMinor: 1,
+    }, { createdAt: -1, _id: -1 }),
     { $set: {
       customerRecord: { $first: "$customerRows" }, quote: { $first: "$quoteRows" }, booking: { $first: "$bookingRows" },
       stage: { $cond: [{ $eq: ["$reviewNeeded", true] }, "Needs review", "$stage"] }, enquiryId: "$_id",
@@ -115,6 +171,14 @@ function pipeline(actor: Actor, input: unknown, all: boolean) {
   return {
     stages, page: f.page,
     rowStages: [
+      { $set: { financeBookingId: actor.role === "owner" ? "$booking._id"
+        : { $cond: [{ $eq: ["$booking.salesAssigneeId", actor.id] }, "$booking._id", "$$REMOVE"] },
+      } },
+      ...bookingFinanceLookups(org, "financeBookingId"),
+      { $lookup: { from: "invoices", localField: "financeBookingId", foreignField: "bookingId", as: "bookingInvoice", pipeline: [
+        { $match: { org, bookingId: { $type: "string" }, status: { $in: ["Draft", "Issued"] } } },
+        { $sort: { createdAt: -1, _id: -1 } }, { $limit: 1 }, { $project: { invoiceNumber: 1, status: 1 } },
+      ] } },
       lookup("staff", "assigneeId", "_id", "leadRows", { name: 1 }),
       lookup("activity", "_id", "recordId", "activityRows", { createdAt: 1 }, { createdAt: -1, _id: -1 }),
       { $set: { leadRecord: { $first: "$leadRows" }, activityRecord: { $first: "$activityRows" } } },
@@ -148,9 +212,11 @@ export async function exportCustomerRegister(actor: Actor, input: unknown, all: 
   if (format === "csv") {
     const records = async function* () {
       try {
+        let serial = 0;
         yield "\uFEFF" + columns.map(([header]) => csvCell(header)).join(",") + "\r\n";
         for await (const row of cursor) {
           const values = outputRow(row);
+          values.number = ++serial;
           yield columns.map(([, key]) => csvCell(values[key])).join(",") + "\r\n";
         }
       } finally { await cursor.close(); }
@@ -163,18 +229,21 @@ export async function exportCustomerRegister(actor: Actor, input: unknown, all: 
   void (async () => {
     const create = (number: number) => {
       const worksheet = workbook.addWorksheet(number === 1 ? "Customer register" : `Register ${number}`, { views: [{ state: "frozen", ySplit: 1 }] });
-      worksheet.columns = columns.map(([header, key, width]) => ({ header, key, width }));
+      worksheet.columns = columns.map(([header, key, width]) => ({
+        header, key, width, ...(moneyColumns.has(key) ? { style: { numFmt: "#,##0.00" } } : {}),
+      }));
       worksheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columns.length } };
       worksheet.getRow(1).font = { bold: true };
       worksheet.getRow(1).commit();
       return worksheet;
     };
     try {
+      let serial = 0;
       let page = 1, sheet = create(page), rowNumber = 1;
       for await (const row of cursor) {
         if (stream.destroyed) break;
         if (rowNumber === 1_048_576) { sheet.commit(); sheet = create(++page); rowNumber = 1; }
-        sheet.addRow(outputRow(row)).commit();
+        sheet.addRow({ ...outputRow(row), number: ++serial }).commit();
         rowNumber++;
       }
       if (!stream.destroyed) { sheet.commit(); await workbook.commit(); }

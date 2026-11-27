@@ -27,6 +27,7 @@ import {
   resubmitQuote,
   approveQuote,
   reviseQuote,
+  keepAcceptedPackage,
   retryQuotePdf,
   shareQuote,
   decideQuote,
@@ -35,6 +36,7 @@ import {
 } from "@/server/quotes";
 import {
   amendAdvance,
+  enableCustomerPayments,
   bookingPrivateNumbers,
   convertAcceptedQuote,
   decidePayment,
@@ -153,6 +155,7 @@ export async function GET(req: Request) {
     if (!permitted) throw new Error("403: This workspace page is not available for your role.");
     const listQuery: WorkspaceListQuery = {
       recordId: url.searchParams.get("recordId") || "",
+      source: url.searchParams.get("source") || "",
       page: Number(url.searchParams.get("page") || 1),
       pageSize: Number(url.searchParams.get("pageSize") || 20),
       query: url.searchParams.get("q") || "",
@@ -252,6 +255,9 @@ export async function POST(req: Request) {
       case "quote-approve":
         result = await approveQuote(a, body.data);
         break;
+      case "quote-keep-accepted":
+        result = await keepAcceptedPackage(a, body.data);
+        break;
       case "quote-revise":
         result = await reviseQuote(a, body.data);
         break;
@@ -294,6 +300,9 @@ export async function POST(req: Request) {
         break;
       case "invoice-void":
         result = await voidInvoice(a, body.data);
+        break;
+      case "booking-enable-payments":
+        result = await enableCustomerPayments(a, body.data);
         break;
       case "payment-submit":
         result = await submitPayment(a, body.data);

@@ -20,6 +20,7 @@ export const invoiceDraftSchema = z
     invoiceId: z.string().min(1),
     version: z.number().int().positive(),
     bookingId: z.string().min(1),
+    payer: z.object({ name: z.string().trim().min(2).max(160), billingAddress: text(1500), deliveryAddress: text(1500), phone: text(50), taxId: text(20) }).strict().optional(),
     taxMode: z.enum(["CGST + SGST", "IGST", "No GST"]),
     placeOfSupply: text(120),
     buyerStateCode: text(10),

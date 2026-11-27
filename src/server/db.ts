@@ -21,6 +21,17 @@ export async function collection(name: string) {
   return (await db()).collection<Row>(name);
 }
 export const org = () => process.env.APP_ORG_ID || "earlybird";
+async function ensureIssuedInvoiceIndex() {
+  const invoices = (await db()).collection("invoices");
+  await invoices.createIndex({ invoiceNumber: 1, org: 1 }, {
+    name: "issued_invoice_number", unique: true, partialFilterExpression: { invoiceNumber: { $type: "string" } },
+  });
+  const old = (await invoices.indexes()).find(index => index.name === "org_1_invoiceNumber_1" && index.unique && index.sparse);
+  if (old) {
+    try { await invoices.dropIndex(old.name!); }
+    catch (error) { if ((error as { code?: number }).code !== 27) throw error; }
+  }
+}
 export async function indexes() {
   const d = await db();
   await Promise.all([
@@ -115,12 +126,7 @@ export async function indexes() {
         { org: 1, bookingId: 1, invoiceVersion: 1 },
         { unique: true },
       ),
-    d
-      .collection("invoices")
-      .createIndex(
-        { org: 1, invoiceNumber: 1 },
-        { unique: true, sparse: true },
-      ),
+    ensureIssuedInvoiceIndex(),
     d.collection("invoices").createIndex({ org: 1, bookingId: 1, createdAt: -1 }),
     d
       .collection("invoiceTemplates")

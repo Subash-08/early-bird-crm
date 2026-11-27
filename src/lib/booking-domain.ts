@@ -65,6 +65,7 @@ export const bookingDetailsSchema = z
 export const paymentSubmissionSchema = z
   .object({
     bookingId: z.string().min(1),
+    commandId: z.uuid().optional(),
     amount: z.union([z.string(), z.number()]),
     currency: z
       .string()

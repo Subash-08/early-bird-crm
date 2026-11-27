@@ -1,6 +1,7 @@
 import ExcelJS from "exceljs";
 import { z } from "zod";
 import type { Actor } from "@/lib/domain";
+import { effectiveEntries } from "@/lib/settlement-domain";
 import { collection } from "./db";
 
 const filterSchema = z.object({
@@ -140,7 +141,7 @@ export async function reportData(actor: Actor, input: unknown) {
       byAssignee: taskAssignees.map((row) => ({ label: staffNames[row._id] || "Unknown", count: row.count })),
     },
     departures: bookings
-      .filter((booking) => booking.serviceStart >= today && booking.serviceStart <= inThirtyDays)
+      .filter((booking) => booking.status !== "Cancelled" && booking.serviceStart >= today && booking.serviceStart <= inThirtyDays)
       .slice(0, 100)
       .map((booking) => ({
         bookingNumber: booking.bookingNumber,
@@ -153,28 +154,30 @@ export async function reportData(actor: Actor, input: unknown) {
   };
   if (actor.role === "owner") {
     const bookingIds = bookings.map((booking) => booking._id);
-    const [payments, invoices, entries] = await Promise.all([
-      (await collection("payments")).find({ org: actor.org, bookingId: { $in: bookingIds }, status: "Verified" }, { projection: { bookingId: 1, amountMinor: 1 } }).toArray(),
-      (await collection("invoices")).find({ org: actor.org, bookingId: { $in: bookingIds }, status: { $ne: "Void" } }, { projection: { bookingId: 1, totalMinor: 1, amountMinor: 1 } }).toArray(),
-      (await collection("settlementEntries")).find({ org: actor.org, bookingId: { $in: bookingIds }, status: "Posted", kind: { $in: ["Supplier bill", "Supplier payment", "Refund approved", "Refund paid", "Recovery expected", "Recovery received", "Expense", "Expense paid"] } }, { projection: { bookingId: 1, kind: 1, baseMinor: 1 } }).toArray(),
+    const [payments, invoices, postedEntries] = await Promise.all([
+      (await collection("payments")).find({ org: actor.org, bookingId: { $in: bookingIds }, status: { $in: ["Verified", "Pending verification"] } }, { projection: { bookingId: 1, amountMinor: 1, status: 1 } }).toArray(),
+      (await collection("invoices")).find({ org: actor.org, bookingId: { $in: bookingIds }, status: "Issued" }, { projection: { bookingId: 1, totalMinor: 1, amountMinor: 1 } }).toArray(),
+      (await collection("settlementEntries")).find({ org: actor.org, bookingId: { $in: bookingIds }, status: "Posted", kind: { $in: ["Supplier bill", "Supplier payment", "Refund approved", "Refund paid", "Recovery expected", "Recovery received", "Expense", "Expense paid", "Reversal"] } }, { projection: { bookingId: 1, kind: 1, baseMinor: 1, status: 1, targetId: 1 } }).toArray(),
     ]);
-    const bookingById = Object.fromEntries(bookings.map((booking) => [booking._id, booking]));
+    const entries = effectiveEntries(postedEntries);
     const currencies = [...new Set(bookings.map((booking) => booking.currency || "INR"))];
     result.finance = currencies.map((currency) => {
       const currencyBookings = bookings.filter((booking) => (booking.currency || "INR") === currency);
       const ids = new Set(currencyBookings.map((booking) => booking._id));
       const currencyPayments = payments.filter((row) => ids.has(row.bookingId));
       const currencyInvoices = invoices.filter((row) => ids.has(row.bookingId));
-      const currencyEntries = entries.filter((row) => ids.has(row.bookingId) && bookingById[row.bookingId]);
+      const currencyEntries = entries.filter((row) => ids.has(row.bookingId));
       const byKind = (kind: string) => currencyEntries.filter((row) => row.kind === kind).reduce((total, row) => total + Number(row.baseMinor || 0), 0);
       return {
         currency,
         bookedMinor: currencyBookings.reduce((total, row) => total + Number(row.totalMinor || 0), 0),
         invoicedMinor: currencyInvoices.reduce((total, row) => total + Number(row.totalMinor || row.amountMinor || 0), 0),
-        collectedMinor: currencyPayments.reduce((total, row) => total + Number(row.amountMinor || 0), 0),
+        collectedMinor: currencyPayments.filter(row => row.status === "Verified").reduce((total, row) => total + Number(row.amountMinor || 0), 0),
+        pendingVerificationMinor: currencyPayments.filter(row => row.status === "Pending verification").reduce((total, row) => total + Number(row.amountMinor || 0), 0),
         outstandingMinor: currencyBookings.reduce((total, row) => total + Number(row.outstandingMinor || 0), 0),
         supplierPayableMinor: Math.max(0, byKind("Supplier bill") + byKind("Expense") - byKind("Supplier payment") - byKind("Expense paid")),
         refundsPendingMinor: Math.max(0, byKind("Refund approved") - byKind("Refund paid")),
+        refundedMinor: byKind("Refund paid"),
         recoveriesPendingMinor: Math.max(0, byKind("Recovery expected") - byKind("Recovery received")),
       };
     });

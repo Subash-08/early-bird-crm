@@ -8,6 +8,7 @@ import { Dashboard } from "./dashboard";
 import type { workspaceOverview } from "@/server/overview";
 import { authClient } from "@/lib/auth-client";
 import { Login } from "./login";
+import { quoteStatusLabel } from "@/lib/quote-status-label";
 import { CustomerDetailPage } from "./customer-detail-page";
 import { CustomerDocumentNumbers } from "./customer-document-numbers";
 import { formatFollowUpEvent, indiaInput, indiaIso, shortIndiaTime } from "@/lib/workspace-time";
@@ -92,8 +93,8 @@ type Snap = {
   pagination?: { page: number; pageSize: number; total: number; totalPages: number };
   limited?: boolean;
 };
-type ListFilters = { page: number; pageSize: number; status: string; assigneeId: string; from: string; to: string };
-const defaultListFilters: ListFilters = { page: 1, pageSize: 20, status: "", assigneeId: "", from: "", to: "" };
+type ListFilters = { page: number; pageSize: number; status: string; assigneeId: string; from: string; to: string; source: string };
+const defaultListFilters: ListFilters = { page: 1, pageSize: 20, status: "", assigneeId: "", from: "", to: "", source: "" };
 export type { View } from "@/lib/workspace-access";
 const emptyCustomer = {
   name: "",
@@ -170,6 +171,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
         pageSize: String(listFilters.pageSize),
         q: debouncedSearch,
         status: listFilters.status,
+        source: listFilters.source,
         assigneeId: listFilters.assigneeId,
         from: listFilters.from,
         to: listFilters.to,
@@ -299,7 +301,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
             ["customers", "Customers", Users],
             ["quotations", "Quotations", FileSpreadsheet],
             ["bookings", "Bookings", ClipboardCheck],
-            ["operations", role === "operations" ? "My trips" : "Operations", Route],
+            ["operations", role === "operations" ? "My trips" : "Trip coordination", Route],
             ["settlements", "Booking changes", Wallet],
       ["tasks", "Tasks", CheckSquare],
       ["attendance", "Attendance", Clock3],
@@ -320,7 +322,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
       ]
     : [
         ["dashboard", "Overview", LayoutDashboard],
-        ["enquiries", "Leads", Inbox],
+        ["enquiries", "Enquiries", Inbox],
         ["tasks", "Tasks", CheckSquare],
         ["bookings", "Bookings", ClipboardCheck],
       ]) as [View, string, any][];
@@ -522,7 +524,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
           </section>}
           {view === "dashboard" && snap.overview && <Dashboard overview={snap.overview} actor={snap.actor} staff={snap.staff} go={openView} openAlert={openAlert} />}
           {view === "enquiries" && (
-            <Enquiries key={enquiryId || "enquiry-list"} detailId={enquiryId} s={snap} q={search} reload={load} fail={setError} />
+            <Enquiries key={enquiryId || "enquiry-list"} detailId={enquiryId} s={snap} q={debouncedSearch} filters={listFilters} reload={load} fail={setError} />
           )}{" "}
           {view === "customers" && activeCustomerId && <CustomerDetailPage key={activeCustomerId} id={activeCustomerId} embedded openBooking={id => openView("bookings", id)} back={() => { window.history.pushState(null, "", "/customers"); setActiveCustomerId(""); setLoading(true); }} />}
           {view === "customers" && !activeCustomerId && (
@@ -537,7 +539,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
           {view === "operations" && !recordMissing && (
             <Operations key={recordId || "operations-list"} recordId={recordId} back={() => openView("operations")} s={snap} q={recordId ? "" : search} reload={load} fail={setError} />
           )}{" "}
-          {view === "settlements" && <Settlements s={snap} q={search} reload={load} fail={setError} />}
+          {view === "settlements" && <Settlements key={recordId || "changes-list"} bookingId={recordId} s={snap} q={recordId ? "" : search} reload={load} fail={setError} />}
           {view === "tasks" && !recordMissing && (
             <Tasks key={recordId || "tasks-list"} focused={Boolean(recordId)} s={snap} q={recordId ? "" : search} reload={load} fail={setError} />
           )}{" "}
@@ -657,8 +659,8 @@ const pagedViews: View[] = [
 const isPagedView = (view: View) => pagedViews.includes(view);
 const filterStatuses: Partial<Record<View, string[]>> = {
   customers: ["Ready", "Needs review"],
-  enquiries: ["New", "Contacting", "Gathering details", "Quote requested", "Quote sent", "Won", "On hold", "Lost"],
-  quotations: ["Requested", "Draft", "Needs information", "Pending approval", "Approved", "Accepted", "Rejected", "Expired", "Superseded"],
+  enquiries: ["New", "Contacting", "Gathering details", "Quote requested", "Quote sent", "Won", "On hold", "Lost", "Needs review"],
+  quotations: ["Requested", "Draft", "Needs information", "Pending approval", "Approved", "Sent", "Changes requested", "Accepted", "Rejected", "Expired", "Superseded"],
   bookings: ["Ready for coordination", "Awaiting advance", "Ready for operations release", "Pending confirmation", "Trip completed", "Cancelled"],
   operations: ["Operations released", "In progress", "Trip completed", "Cancelled"],
   settlements: ["Operations released", "Trip completed", "Cancelled"],
@@ -688,7 +690,7 @@ function ListFiltersBar({
         <span>Status</span>
         <select value={value.status} onChange={(event) => update("status", event.target.value)}>
           <option value="">All statuses</option>
-          {(filterStatuses[view] || []).map((item) => <option key={item} value={item}>{view === "enquiries" && item === "Won" ? "Accepted" : item}</option>)}
+          {(filterStatuses[view] || []).map((item) => <option key={item} value={item}>{view === "enquiries" && item === "Won" ? "Accepted" : view === "quotations" ? quoteStatusLabel(item) : item}</option>)}
         </select>
       </label>
       {showAssignee && (
@@ -702,15 +704,30 @@ function ListFiltersBar({
           </select>
         </label>
       )}
-      <label><span>From</span><input type="date" value={value.from} onChange={(event) => update("from", event.target.value)} /></label>
-      <label><span>To</span><input type="date" value={value.to} min={value.from} onChange={(event) => update("to", event.target.value)} /></label>
+      {view === "enquiries" && <>
+        <label><span>Source</span><select value={value.source} onChange={event => update("source", event.target.value)}>
+          <option value="">All sources</option>
+          {["WhatsApp", "Phone", "Website", "Instagram", "Referral", "Walk-in", "Other"].map(source => <option key={source}>{source}</option>)}
+        </select></label>
+        <label><span>Last updated</span><select aria-label="Last updated period" value="" onChange={event => {
+          const days = Number(event.target.value);
+          if (!days) { change({ ...value, from: "", to: "" }); return; }
+          const now = new Date();
+          change({ ...value, from: indiaInput(new Date(now.getTime() - (days - 1) * 86_400_000).toISOString()).slice(0, 10), to: indiaInput(now.toISOString()).slice(0, 10) });
+        }}>
+          <option value="" disabled>Choose period</option>
+          <option value="0">All dates</option><option value="1">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option>
+        </select></label>
+      </>}
+      <label><span>{view === "enquiries" ? "Updated from (IST)" : "From"}</span><input type="date" value={value.from} onChange={(event) => update("from", event.target.value)} /></label>
+      <label><span>{view === "enquiries" ? "Updated to (IST)" : "To"}</span><input type="date" value={value.to} min={value.from} onChange={(event) => update("to", event.target.value)} /></label>
       <label>
         <span>Rows</span>
         <select value={value.pageSize} onChange={(event) => update("pageSize", Number(event.target.value))}>
           {[10, 20, 50].map((size) => <option key={size} value={size}>{size}</option>)}
         </select>
       </label>
-      {(value.status || value.assigneeId || value.from || value.to) && (
+      {(value.status || value.assigneeId || value.from || value.to || value.source) && (
         <button type="button" className="button secondary" onClick={() => change({ ...defaultListFilters, pageSize: value.pageSize })}>Clear filters</button>
       )}
     </section>
@@ -945,9 +962,11 @@ function Enquiries({
   reload,
   fail,
   detailId,
+  filters,
 }: {
   s: Snap;
   q: string;
+  filters: ListFilters;
   reload: () => Promise<void>;
   fail: (x: string) => void;
   detailId: string;
@@ -1028,12 +1047,32 @@ function Enquiries({
   });
   const [data, setData] = useState<any>(defaultData());
   const customers = Object.fromEntries(s.customers.map((x) => [x._id, x]));
-  const rows = s.enquiries.filter((x) =>
-    [customers[x.customerId]?.name, x.destination, x.stage]
-      .join(" ")
-      .toLowerCase()
-      .includes(q.toLowerCase()),
-  );
+  const rows = s.enquiries;
+  const [exporting, setExporting] = useState(false);
+  async function downloadExcel() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const params = new URLSearchParams({
+        q, status: filters.status, source: filters.source, assigneeId: filters.assigneeId, from: filters.from, to: filters.to,
+      });
+      const response = await fetch(`/api/enquiries/export?${params}`, { cache: "no-store" });
+      if (!response.ok) {
+        const body = await response.json();
+        throw new Error(body.error || "Could not download enquiries.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `earlybird-enquiries-${indiaInput(new Date().toISOString()).slice(0, 10)}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      fail(error instanceof Error ? error.message : "Could not download enquiries.");
+    } finally { setExporting(false); }
+  }
   function start(r?: Row, keepSection = false) {
     setEdit(r || null);
     setCheckedAt(Date.now());
@@ -1194,32 +1233,13 @@ function Enquiries({
     <>
       {!detailId && <>
       <div className="section-actions">
-        <div className="filter-pills">
-          {[
-            "All",
-            "New",
-            "Contacting",
-            "Gathering details",
-            "Quote requested",
-            "Quote sent",
-            "Won",
-            "On hold",
-            "Lost",
-          ].map((x) => (
-            <span key={x}>
-              {x === "All"
-                ? rows.length
-                : rows.filter((r) => r.stage === x).length}{" "}
-              {enquiryStage(x)}
-            </span>
-          ))}
+        <p>{s.pagination?.total ?? rows.length} matching enquiries · Excel includes all matching pages</p>
+        <div className="enquiry-list-actions">
+          <button type="button" className="button secondary" onClick={() => void downloadExcel()} disabled={exporting}>
+            {exporting ? <RefreshCw className="spin" /> : <Download />} {exporting ? "Preparing Excel…" : "Download Excel"}
+          </button>
+          <button className="button primary" onClick={() => start()}><Plus /> New enquiry</button>
         </div>
-        <button
-          className="button primary"
-          onClick={() => start()}
-        >
-          <Plus /> New enquiry
-        </button>
       </div>
       <section className="panel table-panel">
         <div className="data-table">
@@ -1306,7 +1326,7 @@ function Enquiries({
               </>}
               {quoteError && <p role="alert" className="form-error">{quoteError}</p>}
               {linked.length > 0 && <ul>{linked.map((quote) => <li key={quote._id}>
-                <span><b>{quote.quoteNumber} · v{quote.quoteVersion}</b><small>{quote.status} · PDF {quote.pdfStatus || "not started"}</small></span>
+                <span><b>{quote.quoteNumber} · v{quote.quoteVersion}</b><small>{quoteStatusLabel(quote.status)} · PDF {quote.pdfStatus || "not started"}</small></span>
                 <button type="button" className="button secondary" disabled={dirty || busy || quoteBusy} onClick={() => openQuote(quote._id)}>Open quote</button>
               </li>)}</ul>}
             </section>}

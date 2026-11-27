@@ -52,6 +52,8 @@ function CustomerRegister({ s }: { s: any }) {
     setError(""); setResult(null); setPage(1); setApplied(next);
   };
   const download = (format: string) => `/api/reports?${exportScope === "all" ? "view=register" : query}&scope=${exportScope}&format=${format}`;
+  const formatBookingMoney = (amount: string | number | undefined, currency: string | number | undefined) =>
+    typeof amount === "number" && typeof currency === "string" ? money(Math.round(amount * 100), currency) : "";
   const hasNext = Boolean(result && result.page * result.pageSize < result.total);
   const select = (label: string, field: "stage" | "status" | "source", options: string[]) => <label><span>{label}</span>
     <select value={filters[field]} onChange={(event) => update(field, event.target.value)}>
@@ -60,7 +62,7 @@ function CustomerRegister({ s }: { s: any }) {
   </label>;
   return <div className="reports-page">
     <section className="panel report-filter-panel">
-      <div><h2>Customer &amp; trip register</h2><p>One row per enquiry. Customers without a visible enquiry also appear. Dates use when the record was created in India time.</p></div>
+      <div><h2>Customer &amp; trip register</h2><p>One row per enquiry. Customers without a visible enquiry also appear. Each booking shows its own payments and balance. Dates use India time.</p></div>
       <form onSubmit={(event) => { event.preventDefault(); apply(filters); }}>
         <label><span>Created</span><select value={period} onChange={(event) => {
           const value = event.target.value;
@@ -111,8 +113,18 @@ function CustomerRegister({ s }: { s: any }) {
             ["Pickup and drop-off", [row.pickup, row.dropoff].filter(Boolean).join(" → ")], ["Special requirements", row.specialRequirements],
             ["Last call outcome", row.contactOutcome], ["First contact", row.firstContactAt], ["Next action", row.nextAction], ["Follow-up", row.nextFollowUp], ["Latest activity", row.lastActivityAt],
             ["Last updated", row.updatedAt], ["Quote", [row.quoteNumber, row.quoteTitle, row.quoteStatus].filter(Boolean).join(" · ")],
-            ["Booking", [row.bookingNumber, row.bookingStatus].filter(Boolean).join(" · ")],
+            ["Package reference", row.packageRef && `${row.packageRef} · v${row.quoteVersion}`], ["Booking", [row.bookingNumber, row.bookingStatus].filter(Boolean).join(" · ")],
+            ["Invoice", [row.invoiceNumber, row.invoiceStatus].filter(Boolean).join(" · ")],
+            ["Agreed amount", formatBookingMoney(row.agreedAmount, row.bookingCurrency)],
+            ["Payments", row.paymentsTracked === "No" ? "Not tracked" : ""],
+            ["Received (verified)", formatBookingMoney(row.receivedAmount, row.bookingCurrency)],
+            ["Awaiting verification", formatBookingMoney(row.pendingAmount, row.bookingCurrency)],
+            ["Balance due", formatBookingMoney(row.balanceAmount, row.bookingCurrency)],
+            ["Other customer credit", Number(row.creditAmount) > 0 ? formatBookingMoney(row.creditAmount, row.bookingCurrency) : ""],
+            ["Approved refund due", Number(row.refundPendingAmount) > 0 ? formatBookingMoney(row.refundPendingAmount, row.bookingCurrency) : ""],
+            ["Refund paid", Number(row.refundedAmount) > 0 ? formatBookingMoney(row.refundedAmount, row.bookingCurrency) : ""],
           ].filter(([, value]) => Boolean(value)).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+          {row.financeBookingId && <a className="button secondary" href={`/bookings/${encodeURIComponent(row.financeBookingId)}`}>Open booking</a>}
           <a className="button secondary" href={row.enquiryId ? `/enquiries/${encodeURIComponent(row.enquiryId)}` : `/customers/${encodeURIComponent(row.customerId || "")}`}>{row.enquiryId ? "Open enquiry" : "Open customer"}</a>
         </details>)}
         {(page > 1 || hasNext) && <div className="quote-actions">
@@ -146,13 +158,12 @@ function SummaryReports({ s, fail }: { s: any; fail: (message: string) => void }
   useEffect(() => { void load(); }, [load]);
   const maxStage = Math.max(1, ...(report?.pipeline?.byStage || []).map((item: any) => item.count));
   const conversion = report?.pipeline?.total ? Math.round((report.pipeline.won / report.pipeline.total) * 1000) / 10 : 0;
-  const download = (format: string) => `/api/reports?${query}${query ? "&" : ""}format=${format}`;
   return (
     <div className="reports-page">
       <section className="panel report-filter-panel">
         <div>
           <p className="eyebrow">Permission-aware reporting</p>
-          <h2>Filter once, review and export the same data</h2>
+          <h2>Summary by period</h2>
           <p>Money stays separated by currency. Operations never receives commercial totals.</p>
         </div>
         <form onSubmit={(event) => { event.preventDefault(); setApplied({ ...filters }); }}>
@@ -171,7 +182,6 @@ function SummaryReports({ s, fail }: { s: any; fail: (message: string) => void }
       {busy && !report ? <section className="panel report-loading"><RefreshCw className="spin" /> Calculating authorized records…</section> : report && <>
         <div className="report-toolbar">
           <p>Generated {new Date(report.generatedAt).toLocaleString("en-IN")}</p>
-          <div><a className="button secondary" href={download("csv")}><Download /> CSV</a><a className="button secondary" href={download("xlsx")}><Download /> Excel</a></div>
         </div>
         <div className="report-kpis">
           <article className="panel"><small>Filtered enquiries</small><strong>{report.pipeline.total}</strong><span>{conversion}% won in this cohort</span></article>
@@ -183,7 +193,7 @@ function SummaryReports({ s, fail }: { s: any; fail: (message: string) => void }
           {s.actor.role !== "operations" && <section className="panel report-section"><header><div><p className="eyebrow">Pipeline</p><h3>Enquiries by stage</h3></div></header><div className="report-bars">{report.pipeline.byStage.map((item: any) => <div key={item.label}><span>{item.label}</span><i><b style={{ width: `${(item.count / maxStage) * 100}%` }} /></i><strong>{item.count}</strong></div>)}{!report.pipeline.byStage.length && <p>No enquiries match these filters.</p>}</div></section>}
           <section className="panel report-section"><header><div><p className="eyebrow">Delivery pressure</p><h3>Workload and readiness</h3></div></header><dl className="report-definition-list"><div><dt>Overdue tasks</dt><dd>{report.workload.overdueTasks}</dd></div><div><dt>Readiness pending</dt><dd>{report.workload.readinessPending}</dd></div><div><dt>Open incidents</dt><dd>{report.workload.openIncidents}</dd></div></dl></section>
         </div>
-        {s.actor.role === "owner" && <section className="panel report-section"><header><div><p className="eyebrow">Money</p><h3>Separated financial positions</h3><p>Booked value, cash, obligations and refunds are deliberately not combined.</p></div></header><div className="finance-report-grid">{(report.finance || []).map((item: any) => <article key={item.currency}><b>{item.currency}</b><dl><div><dt>Booked</dt><dd>{money(item.bookedMinor, item.currency)}</dd></div><div><dt>Invoiced</dt><dd>{money(item.invoicedMinor, item.currency)}</dd></div><div><dt>Verified cash</dt><dd>{money(item.collectedMinor, item.currency)}</dd></div><div><dt>Customer balance</dt><dd>{money(item.outstandingMinor, item.currency)}</dd></div><div><dt>Supplier payable</dt><dd>{money(item.supplierPayableMinor, item.currency)}</dd></div><div><dt>Refund pending</dt><dd>{money(item.refundsPendingMinor, item.currency)}</dd></div><div><dt>Recovery pending</dt><dd>{money(item.recoveriesPendingMinor, item.currency)}</dd></div></dl></article>)}{!report.finance?.length && <p>No booking money matches these filters.</p>}</div></section>}
+        {s.actor.role === "owner" && <section className="panel report-section"><header><div><p className="eyebrow">Money</p><h3>Booking amounts</h3><p>Totals for bookings created in the selected period.</p></div></header><div className="finance-report-grid">{(report.finance || []).map((item: any) => <article key={item.currency}><b>{item.currency}</b><dl><div><dt>Booked</dt><dd>{money(item.bookedMinor, item.currency)}</dd></div><div><dt>Invoiced</dt><dd>{money(item.invoicedMinor, item.currency)}</dd></div><div><dt>Verified payments</dt><dd>{money(item.collectedMinor, item.currency)}</dd></div><div><dt>Awaiting verification</dt><dd>{money(item.pendingVerificationMinor, item.currency)}</dd></div><div><dt>Balance due</dt><dd>{money(item.outstandingMinor, item.currency)}</dd></div><div><dt>Supplier payable</dt><dd>{money(item.supplierPayableMinor, item.currency)}</dd></div><div><dt>Refund pending</dt><dd>{money(item.refundsPendingMinor, item.currency)}</dd></div><div><dt>Refund paid</dt><dd>{money(item.refundedMinor, item.currency)}</dd></div><div><dt>Recovery pending</dt><dd>{money(item.recoveriesPendingMinor, item.currency)}</dd></div></dl></article>)}{!report.finance?.length && <p>No booking money matches these filters.</p>}</div></section>}
         <section className="panel report-section"><header><div><p className="eyebrow">Next 30 days</p><h3>Upcoming departures</h3></div></header><div className="data-table report-departures"><div className="table-row table-head"><span>Booking</span><span>Destination</span><span>Start</span><span>Status</span><span>Owner</span></div>{report.departures.map((item: any) => <div className="table-row" key={item.bookingNumber}><span><b>{item.bookingNumber}</b></span><span>{item.destination || "Not set"}</span><span>{item.start || "Not set"}</span><span>{item.status}</span><span>{item.owner}</span></div>)}{!report.departures.length && <p>No departure is scheduled in the next 30 days.</p>}</div></section>
         <details className="panel report-definitions"><summary>How these numbers are defined</summary>{Object.entries(report.definitions).map(([key, value]) => <p key={key}><b>{key}:</b> {String(value)}</p>)}</details>
       </>}

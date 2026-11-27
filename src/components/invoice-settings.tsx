@@ -85,6 +85,16 @@ export function InvoiceSettings({ s, reload, fail }: any) {
             await api("invoice-template-save", templateFields(data)); setSaved(true); refreshPreview(); await reload();
           } catch (error) { fail((error as Error).message); } finally { setBusy(false); }
         }}>
+          <button type="button" className="button secondary" onClick={() => {
+            if (window.confirm("Load company and bank details from the supplied company invoice? Review these details, then save the template to apply them.")) setData((current: typeof defaultInvoiceTemplate) => ({
+              ...current, legalName: "Early Bird Vacations",
+              address: "4th Floor, No 864, The Workzone Business Center, Poonamalle High Road (E.V.R Salai), Kilpauk, Chennai, 600010",
+              phone: "+91 91593 63522", email: "earlybirdvacations22@gmail.com", gstin: "33BPYPD4361R1Z4",
+              stateName: "Tamil Nadu", stateCode: "33", accountName: "Early Bird Vacations",
+              accountNumber: "1502199305032015", ifsc: "AUBL0002701", accountType: "Current account",
+            }));
+          }}>Load company details from reference invoice</button>
+          <p>Review the address, GSTIN and bank details before saving.</p>
           <header><Building2 /><div><h3>Company and tax details</h3><p>These appear on the top of every new invoice.</p></div></header>
           <div className="invoice-form-grid">
             <Field label="Legal business name" value={data.legalName} set={(value: string) => update("legalName", value)} required />
