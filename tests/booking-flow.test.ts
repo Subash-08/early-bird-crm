@@ -426,3 +426,30 @@ describe("Phase 3 booking and verified advance", () => {
     expect((await bookings.findOne({ _id: bookingId })).status).toBe("Trip completed");
   }, 30000);
 });
+
+it("prefills GST on new bookings and preserves one final customer total",async()=>{
+ const quotes=await dbmod.collection("quotes");
+ const source=await quotes.findOne({_id:"quote-1"});
+ for(const [key,mode] of [["included","Included"],["extra","Extra"]]){
+  const option={id:"tax",name:"Package",gstMode:mode,gstRate:5,totalMinor:5775000,unitPrice:"55000"};
+  const quoteId="quote-gst-"+key;
+  await quotes.insertOne({...source,_id:quoteId,quoteNumber:"EB-Q-GST-"+key,groupId:quoteId,status:"Accepted",amendmentRequested:false,selectedOptionId:"tax",acceptedSnapshot:{...source.acceptedSnapshot,pricedPackage:true,content:{...source.acceptedSnapshot.content,options:[option]}}});
+  const bookingId=await bookingApi.convertAcceptedQuote(owner,{quoteId});
+  expect(await bookingApi.convertAcceptedQuote(owner,{quoteId})).toBe(bookingId);
+  const invoice=await(await dbmod.collection("invoices")).findOne({bookingId});
+  expect(invoice.taxMode).toBe("CGST + SGST");expect(invoice.totals.grandTotalMinor).toBe(5775000);expect(invoice.totals.taxableMinor).toBe(5500000);
+ }
+});
+
+it("starts simple staff coordination with a trip-plan task and no supplier or vehicle setup",async()=>{
+ const source=await(await dbmod.collection("bookings")).findOne({});
+ const bookingId="simple-coordination-booking";
+ await(await dbmod.collection("bookings")).insertOne({...source,_id:bookingId,quoteId:"simple-coordination-quote",bookingNumber:"EB-BK-SIMPLE-TEST",version:1,operationsReleased:false,status:"Ready for coordination",paymentTracking:false});
+ await bookingApi.releaseOperations(owner,{bookingId,version:1,simpleCoordination:true,coordinationMode:"internal",operationsAssigneeIds:[operations.id],overrideReason:""});
+ const booking=await(await dbmod.collection("bookings")).findOne({_id:bookingId});
+ expect(booking.operationsChecklist).toHaveLength(1);expect(booking.operationsChecklist[0].label).toBe("Review the accepted trip plan");
+ expect(await(await dbmod.collection("tasks")).findOne({bookingId,assigneeId:operations.id})).not.toBeNull();
+ expect(await(await dbmod.collection("arrangements")).countDocuments({bookingId})).toBe(0);
+ const view=await crm.snapshot(operations,"operations",{recordId:bookingId});
+ expect(view.bookings).toHaveLength(1);expect(view.suppliers).toEqual([]);expect(view.vehicles).toEqual([]);expect(view.incidents).toEqual([]);
+});

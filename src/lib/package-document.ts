@@ -1,3 +1,4 @@
+import { quoteGstLabel } from "./quote-invoice";
 import { minor, displayMinor, quoteOptionPrice, type QuoteContent } from "./quote-domain";
 
 export function packageText(text = "") {
@@ -44,7 +45,7 @@ export function packageDocument(content: QuoteContent, showPrices = false) {
         const price = quoteOptionPrice(option);
         if (price.totalMinor <= 0) return basic;
         const money = (amount: number) => displayMinor(amount, content.currency);
-        if (content.options.length === 1) return { ...basic, prices: [`Package total: ${money(price.totalMinor)}`] };
+        if (content.options.length === 1) return { ...basic, prices: [`Package total: ${money(price.totalMinor)}`,...(quoteGstLabel(option)?[quoteGstLabel(option)]:[])] };
         const prices = (option.priceItems || []).map(item => `${item.name}: ${money(minor(item.amount))}`);
         if (!option.priceItems?.length && option.priceBasis !== "Total package")
           prices.push(`${money(price.unitPriceMinor)} ${option.priceBasis.toLowerCase()} × ${option.quantity}`);

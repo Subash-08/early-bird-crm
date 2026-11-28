@@ -44,7 +44,8 @@ describe("Phase 5 live database workflows", () => {
     await expect(service.saveConfirmedBookingDates(owner,{bookingId,version:dated!.version,startDate:"2026-12-02",endDate:"2026-12-05"})).rejects.toThrow("Booking changes");
     await expect(ops.completeTrip(sales,{bookingId,version:dated!.version,manual:true,note:"Trip finished"})).rejects.toThrow("Owner confirmation");
     await expect(ops.completeTrip(owner,{bookingId,version:dated!.version,manual:true,note:""})).rejects.toThrow("completion note");
-    await ops.completeTrip(owner,{bookingId,version:dated!.version,manual:true,note:"Owner confirms services were handled outside CRM"});
+    await expect(ops.completeTrip(owner,{bookingId,version:dated!.version,manual:true,note:"Trip finished"})).rejects.toThrow("Review pending payments");
+    await ops.completeTrip(owner,{bookingId,version:dated!.version,manual:true,confirmOutstanding:true,note:"Owner confirms services were handled outside CRM"});
     expect(await bookings.findOne({_id:bookingId})).toMatchObject({status:"Trip completed",tripCompletionMethod:"Owner confirmation",outstandingMinor:2500});
     expect(await (await db.collection("arrangements")).findOne({bookingId})).toMatchObject({confirmationStatus:"Confirmed"});
     const cancelledId = await fixture();

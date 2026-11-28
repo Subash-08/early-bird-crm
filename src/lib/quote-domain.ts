@@ -16,7 +16,9 @@ export const quoteRequestSchema=z.object({
 const itineraryItem=z.object({id:z.string(),day:z.number().int().min(1).max(120),date:isoDate,title:short,city:short,pickupWindow:short.optional(),duration:short.optional(),activities:long,transfers:long,stay:short,meals:short,notes:long}).strict();
 const stayItem=z.object({id:z.string(),optionId:z.string().default(''),city:short,property:short,checkIn:isoDate,checkOut:isoDate,nights:z.number().int().min(0).max(365).optional(),roomType:short,rooms:z.number().int().min(0).max(99).default(0),occupancy:short,mealPlan:short,extraBed:short,notes:long}).strict();
 const transportItem=z.object({id:z.string(),optionId:z.string().default(''),mode:z.enum(['Car','Flight','Train','Bus','Ferry / boat','Other']),responsibility:z.enum(responsibilities),from:short,to:short,date:isoDate,time:short,timeZone:short,provider:short,reference:short,passengers:short,vehicle:short.optional(),details:long,chargeIncluded:z.boolean().default(true)}).strict();
-const quoteOption=z.object({id:z.string(),name:z.string().trim().min(1).max(120),description:long,hotel:short,mealPlan:short,priceBasis:z.enum(['Total package','Per person','Per couple']),quantity:z.number().min(.01).max(10000),priceItems:z.array(z.object({name:z.string().trim().min(1).max(120),amount:money}).strict()).max(60).optional(),unitPrice:money,discount:money,taxLabel:short,taxAmount:money,internalCost:money,notes:long}).strict();
+const quoteOption=z.object({id:z.string(),name:z.string().trim().min(1).max(120),description:long,hotel:short,mealPlan:short,priceBasis:z.enum(['Total package','Per person','Per couple']),quantity:z.number().min(.01).max(10000),priceItems:z.array(z.object({name:z.string().trim().min(1).max(120),amount:money}).strict()).max(60).optional(),unitPrice:money,discount:money,taxLabel:short,taxAmount:money,gstMode:z.enum(['Included','Extra','No GST']).optional(),gstRate:z.number().min(0).max(100).optional(),internalCost:money,notes:long}).strict().superRefine((value,ctx)=>{
+ if(['Included','Extra'].includes(value.gstMode || '') && !(Number(value.gstRate)>0))ctx.addIssue({code:'custom',path:['gstRate'],message:'Enter the GST percentage for this package.'});
+});
 const optionalExtra=z.object({id:z.string(),name:z.string().trim().min(1).max(160),description:long,price:money,priceBasis:z.enum(['Total','Per person','Per unit']),included:z.boolean().default(false)}).strict();
 
 export const quoteContentSchema=z.object({
@@ -38,14 +40,16 @@ export const templateSchema=z.object({id:z.string().optional(),name:z.string().t
 export function minor(value:string){const input=String(value||'0');if(!/^\d{1,12}(\.\d{1,2})?$/.test(input))throw new Error('Use a non-negative amount with at most two decimals.');const [whole='0',decimal='']=input.split('.');const amount=BigInt(whole)*100n+BigInt(decimal.padEnd(2,'0'));if(amount>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('Amount is too large.');return Number(amount);}
 export function displayMinor(value:number,currency='INR'){return new Intl.NumberFormat('en-IN',{style:'currency',currency,maximumFractionDigits:2}).format(value/100)}
 type QuoteOption = z.infer<typeof quoteOption>;
-type OptionPrice = Pick<QuoteOption, 'name' | 'unitPrice' | 'discount' | 'taxAmount' | 'quantity' | 'priceItems'>;
+type OptionPrice = Pick<QuoteOption, 'name' | 'unitPrice' | 'discount' | 'taxAmount' | 'quantity' | 'priceItems' | 'gstMode' | 'gstRate'>;
 
 export function quoteOptionPrice(option: OptionPrice) {
   const items = option.priceItems || [];
   const unitPriceMinor = items.length ? items.reduce((sum, item) => sum + minor(item.amount), 0) : minor(option.unitPrice);
   const discountMinor = minor(option.discount);
-  const taxAmountMinor = minor(option.taxAmount);
+  let taxAmountMinor = minor(option.taxAmount);
   const subtotalMinor = Math.round(unitPriceMinor * (items.length ? 1 : option.quantity));
+  if(option.gstMode === 'Extra') taxAmountMinor = Math.round(((subtotalMinor-discountMinor) * Number(option.gstRate || 0) / 100) / 100) * 100;
+  if(option.gstMode === 'Included' || option.gstMode === 'No GST') taxAmountMinor = 0;
   const totalMinor = subtotalMinor - discountMinor + taxAmountMinor;
   if (!Number.isSafeInteger(totalMinor)) throw new Error('Package price is too large.');
   if (totalMinor < 0) throw new Error(`Option ${option.name}: discount cannot exceed subtotal plus tax.`);

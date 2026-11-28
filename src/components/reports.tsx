@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BarChart3, Download, RefreshCw, Search } from "lucide-react";
 import { registerDates, registerSources, registerStages, registerStatuses } from "@/lib/customer-register";
 
@@ -124,8 +125,8 @@ function CustomerRegister({ s }: { s: any }) {
             ["Approved refund due", Number(row.refundPendingAmount) > 0 ? formatBookingMoney(row.refundPendingAmount, row.bookingCurrency) : ""],
             ["Refund paid", Number(row.refundedAmount) > 0 ? formatBookingMoney(row.refundedAmount, row.bookingCurrency) : ""],
           ].filter(([, value]) => Boolean(value)).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-          {row.financeBookingId && <a className="button secondary" href={`/bookings/${encodeURIComponent(row.financeBookingId)}`}>Open booking</a>}
-          <a className="button secondary" href={row.enquiryId ? `/enquiries/${encodeURIComponent(row.enquiryId)}` : `/customers/${encodeURIComponent(row.customerId || "")}`}>{row.enquiryId ? "Open enquiry" : "Open customer"}</a>
+          {row.financeBookingId && <Link className="button secondary" href={`/bookings/${encodeURIComponent(row.financeBookingId)}`}>Open booking</Link>}
+          <Link className="button secondary" href={row.enquiryId ? `/enquiries/${encodeURIComponent(row.enquiryId)}` : `/customers/${encodeURIComponent(row.customerId || "")}`}>{row.enquiryId ? "Open enquiry" : "Open customer"}</Link>
         </details>)}
         {(page > 1 || hasNext) && <div className="quote-actions">
           <button className="button secondary" disabled={page <= 1} onClick={() => { setResult(null); setPage(page - 1); }}>Previous</button>
@@ -142,20 +143,23 @@ function SummaryReports({ s, fail }: { s: any; fail: (message: string) => void }
   const [report, setReport] = useState<any>(null);
   const [busy, setBusy] = useState(true);
   const query = useMemo(() => new URLSearchParams(Object.entries(applied).filter(([, value]) => value)).toString(), [applied]);
+  const requestId=useRef(0);
   const load = useCallback(async () => {
+    const request=++requestId.current;
     setBusy(true);
+    setReport(null);
     try {
       const response = await fetch(`/api/reports?${query}`, { cache: "no-store" });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Report could not be loaded");
-      setReport(body);
+      if(request===requestId.current)setReport(body);
     } catch (error) {
-      fail(error instanceof Error ? error.message : "Report could not be loaded");
+      if(request===requestId.current)fail(error instanceof Error ? error.message : "Report could not be loaded");
     } finally {
-      setBusy(false);
+      if(request===requestId.current)setBusy(false);
     }
   }, [fail, query]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); return ()=>{requestId.current++;}; }, [load]);
   const maxStage = Math.max(1, ...(report?.pipeline?.byStage || []).map((item: any) => item.count));
   const conversion = report?.pipeline?.total ? Math.round((report.pipeline.won / report.pipeline.total) * 1000) / 10 : 0;
   return (
@@ -186,15 +190,15 @@ function SummaryReports({ s, fail }: { s: any; fail: (message: string) => void }
         <div className="report-kpis">
           <article className="panel"><small>Filtered enquiries</small><strong>{report.pipeline.total}</strong><span>{conversion}% won in this cohort</span></article>
           <article className="panel"><small>Open tasks</small><strong>{report.workload.openTasks}</strong><span>{report.workload.overdueTasks} overdue</span></article>
-          <article className="panel"><small>Upcoming departures</small><strong>{report.departures.length}</strong><span>Next 30 days</span></article>
-          <article className="panel"><small>Quote turnaround</small><strong>{report.pipeline.averageQuoteTurnaroundHours == null ? "—" : `${report.pipeline.averageQuoteTurnaroundHours}h`}</strong><span>Request to approval</span></article>
+          <article className="panel"><small>Upcoming departures</small><strong>{report.departureCount}</strong><span>Next 30 days</span></article>
+          <article className="panel"><small>Matching bookings</small><strong>{report.bookingCount}</strong><span>Created in the selected period</span></article>
         </div>
         <div className="report-grid">
           {s.actor.role !== "operations" && <section className="panel report-section"><header><div><p className="eyebrow">Pipeline</p><h3>Enquiries by stage</h3></div></header><div className="report-bars">{report.pipeline.byStage.map((item: any) => <div key={item.label}><span>{item.label}</span><i><b style={{ width: `${(item.count / maxStage) * 100}%` }} /></i><strong>{item.count}</strong></div>)}{!report.pipeline.byStage.length && <p>No enquiries match these filters.</p>}</div></section>}
-          <section className="panel report-section"><header><div><p className="eyebrow">Delivery pressure</p><h3>Workload and readiness</h3></div></header><dl className="report-definition-list"><div><dt>Overdue tasks</dt><dd>{report.workload.overdueTasks}</dd></div><div><dt>Readiness pending</dt><dd>{report.workload.readinessPending}</dd></div><div><dt>Open incidents</dt><dd>{report.workload.openIncidents}</dd></div></dl></section>
+          <section className="panel report-section"><header><div><p className="eyebrow">Follow-up work</p><h3>Open tasks</h3></div></header><dl className="report-definition-list"><div><dt>Overdue tasks</dt><dd>{report.workload.overdueTasks}</dd></div><div><dt>Open tasks</dt><dd>{report.workload.openTasks}</dd></div></dl></section>
         </div>
-        {s.actor.role === "owner" && <section className="panel report-section"><header><div><p className="eyebrow">Money</p><h3>Booking amounts</h3><p>Totals for bookings created in the selected period.</p></div></header><div className="finance-report-grid">{(report.finance || []).map((item: any) => <article key={item.currency}><b>{item.currency}</b><dl><div><dt>Booked</dt><dd>{money(item.bookedMinor, item.currency)}</dd></div><div><dt>Invoiced</dt><dd>{money(item.invoicedMinor, item.currency)}</dd></div><div><dt>Verified payments</dt><dd>{money(item.collectedMinor, item.currency)}</dd></div><div><dt>Awaiting verification</dt><dd>{money(item.pendingVerificationMinor, item.currency)}</dd></div><div><dt>Balance due</dt><dd>{money(item.outstandingMinor, item.currency)}</dd></div><div><dt>Supplier payable</dt><dd>{money(item.supplierPayableMinor, item.currency)}</dd></div><div><dt>Refund pending</dt><dd>{money(item.refundsPendingMinor, item.currency)}</dd></div><div><dt>Refund paid</dt><dd>{money(item.refundedMinor, item.currency)}</dd></div><div><dt>Recovery pending</dt><dd>{money(item.recoveriesPendingMinor, item.currency)}</dd></div></dl></article>)}{!report.finance?.length && <p>No booking money matches these filters.</p>}</div></section>}
-        <section className="panel report-section"><header><div><p className="eyebrow">Next 30 days</p><h3>Upcoming departures</h3></div></header><div className="data-table report-departures"><div className="table-row table-head"><span>Booking</span><span>Destination</span><span>Start</span><span>Status</span><span>Owner</span></div>{report.departures.map((item: any) => <div className="table-row" key={item.bookingNumber}><span><b>{item.bookingNumber}</b></span><span>{item.destination || "Not set"}</span><span>{item.start || "Not set"}</span><span>{item.status}</span><span>{item.owner}</span></div>)}{!report.departures.length && <p>No departure is scheduled in the next 30 days.</p>}</div></section>
+        {s.actor.role === "owner" && <section className="panel report-section"><header><div><p className="eyebrow">Money</p><h3>Booking amounts</h3><p>Totals for bookings created in the selected period.</p></div></header><div className="finance-report-grid">{(report.finance || []).map((item: any) => <article key={item.currency}><b>{item.currency}</b><dl><div><dt>Booked</dt><dd>{money(item.bookedMinor, item.currency)}</dd></div><div><dt>Invoiced</dt><dd>{money(item.invoicedMinor, item.currency)}</dd></div><div><dt>Verified payments</dt><dd>{money(item.collectedMinor, item.currency)}</dd></div><div><dt>Awaiting verification</dt><dd>{money(item.pendingVerificationMinor, item.currency)}</dd></div><div><dt>Balance due</dt><dd>{money(item.outstandingMinor, item.currency)}</dd></div><div><dt>Refund pending</dt><dd>{money(item.refundsPendingMinor, item.currency)}</dd></div><div><dt>Refund paid</dt><dd>{money(item.refundedMinor, item.currency)}</dd></div><div><dt>Other customer credit</dt><dd>{money(item.otherCreditMinor, item.currency)}</dd></div></dl></article>)}{!report.finance?.length && <p>No booking money matches these filters.</p>}</div></section>}
+        <section className="panel report-section"><header><div><p className="eyebrow">Next 30 days</p><h3>Upcoming departures</h3><p>{report.departureCount} matching departures · Showing the earliest {report.departures.length}.</p></div></header><div className="data-table report-departures"><div className="table-row table-head"><span>Booking</span><span>Destination</span><span>Start</span><span>Status</span><span>Owner</span></div>{report.departures.map((item: any) => <div className="table-row" key={item.bookingNumber}><span><b>{item.bookingNumber}</b></span><span>{item.destination || "Not set"}</span><span>{item.start || "Not set"}</span><span>{item.status}</span><span>{item.owner}</span></div>)}{!report.departures.length && <p>No departure is scheduled in the next 30 days.</p>}</div></section>
         <details className="panel report-definitions"><summary>How these numbers are defined</summary>{Object.entries(report.definitions).map(([key, value]) => <p key={key}><b>{key}:</b> {String(value)}</p>)}</details>
       </>}
     </div>

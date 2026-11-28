@@ -9,7 +9,8 @@ import { quoteTextDocument, quoteTextRuns } from "@/lib/quote-rich-text";
 
 const QuoteInlineEditor = dynamic(() => import("./quote-inline-editor"), { ssr: false });
 import { indiaInput, indiaIso, shortIndiaTime } from "@/lib/workspace-time";
-import { agreedPriceOptions, suggestedQuoteServices, hasPackageWork, starterQuoteTerms, quoteApprovalIssues, quoteContentSchema, quoteOptionPrice } from "@/lib/quote-domain";
+import { displayMinor, agreedPriceOptions, suggestedQuoteServices, hasPackageWork, starterQuoteTerms, quoteApprovalIssues, quoteContentSchema, quoteOptionPrice } from "@/lib/quote-domain";
+import { quoteGstLabel } from "@/lib/quote-invoice";
 import { packageReference } from "@/lib/package-reference";
 import { packageDocument } from "@/lib/package-document";
 import {
@@ -115,7 +116,8 @@ export function Quotations({
   const [request, setRequest] = useState(false),
     [busy, setBusy] = useState(false);
   const customers = Object.fromEntries(s.customers.map((x: Row) => [x._id, x]));
-  const rows = s.quotes.filter((x: Row) =>
+  const summary=s.listSummary;
+  const rows = s.scope === "quotations" ? s.quotes : s.quotes.filter((x: Row) =>
     [x.quoteNumber, x.content?.title, customers[x.customerId]?.name, x.status]
       .join(" ")
       .toLowerCase()
@@ -150,33 +152,12 @@ export function Quotations({
           <Plus /> Request quotation
         </button>
       </div>
-      <div className="quote-metrics">
-        <SmallMetric
-          label="Waiting for owner"
-          value={
-            rows.filter((x: Row) => ["Requested", "Draft"].includes(x.status))
-              .length
-          }
-        />
-        <SmallMetric
-          label="Needs information"
-          value={
-            rows.filter((x: Row) => x.status === "Needs information").length
-          }
-        />
-        <SmallMetric
-          label="Ready to send"
-          value={
-            rows.filter(
-              (x: Row) => x.status === "Approved" && x.pdfStatus === "Ready",
-            ).length
-          }
-        />
-        <SmallMetric
-          label="Customer accepted"
-          value={rows.filter((x: Row) => x.status === "Accepted").length}
-        />
-      </div>
+      {summary&&<><p className="form-help">Summary for all matching quotations.</p><div className="quote-metrics">
+        <SmallMetric label="Drafts and requests" value={summary.preparing}/>
+        <SmallMetric label="Needs details or changes" value={summary.needsChanges}/>
+        <SmallMetric label="Ready to send" value={summary.readyToSend}/>
+        <SmallMetric label="Accepted, no booking" value={summary.readyToBook}/>
+      </div></>}
       <section className="panel table-panel">
         <div className="quote-table">
           <div className="quote-row quote-head">
@@ -483,6 +464,7 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
     s.actor.role !== "operations" &&
     ["Requested", "Needs information", "Draft"].includes(q.status);
   const canShare = s.actor.role === "owner" || q.assigneeId === s.actor.id;
+  const canPrepareRevision = ["owner","sales"].includes(s.actor.role);
   const [content, setContent] = useState<any>({
     ...defaultContent(),
     ...q.content,
@@ -522,7 +504,7 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
       {error && <p className="form-error" role="alert">{error}</p>}
       {q.revisionReason && <div className="info-note"><div><b>What changed</b><p>{q.revisionReason}</p>
         {!!q.changedSections?.length && <p>{q.changedSections.join(" · ")}</p>}
-        {q.createdFromId && <a href={`/quotations/${encodeURIComponent(q.createdFromId)}`}>View previous version</a>}</div></div>}
+        {q.createdFromId && <Link href={`/quotations/${encodeURIComponent(q.createdFromId)}`}>View previous version</Link>}</div></div>}
       <div className="quote-detail-head">
         <div>
           <Status value={q.status} /> <Status value={q.pdfStatus} />
@@ -574,6 +556,7 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
       {(q.status === "Changes requested" || q.customerDecision === "Changes requested") && <div className="info-note">
         <div><b>Customer requested changes</b><p>{q.decisionReason}</p>{q.decisionReference && <p>Reference · {q.decisionReference}</p>}</div>
       </div>}
+      {q.status === "Draft" && q.reviewRequestedAt && <p role="status">{q.reviewSubmittedVersion === q.version ? "Sent to Owner for review. Only the Owner can approve this version." : "Draft changed since the last review request. Save and send it for review again."}</p>}
       {q.status === "Needs information" && (
         <div className="warning-box">
           <b>Owner needs more information</b>
@@ -587,8 +570,8 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
             q.status === "Changes requested" ? "Prepare a revised quotation" : q.status === "Expired" ? "Quotation expired" :
             q.pdfStatus === "Failed" ? "PDF could not be created" : "Ready to send"}</b>
           <p>{["Sent", "On hold"].includes(q.status) ? (canRecordAcceptance ? "Record the customer’s reply when it arrives." : "You can record changes or a decline. Send a priced version before recording acceptance.") :
-            q.status === "Rejected" ? "The Owner can create a new version if the customer wants another offer." :
-            q.status === "Changes requested" ? "The Owner can update the package in a new version." :
+            q.status === "Rejected" ? "You or the Owner can create a new version if the customer wants another offer." :
+            q.status === "Changes requested" ? "You or the Owner can prepare a new version. The Owner approves it before sharing." :
             q.status === "Expired" ? "Create and send a new version before recording acceptance." :
             q.pdfStatus === "Failed" ? "The Owner can retry the PDF." :
             downloadClicked ? "After sending the PDF to the customer, select Mark as sent." :
@@ -608,7 +591,7 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
             <button type="button" className="button secondary" disabled={busy} onClick={() => { setDecisionType("Rejected"); openAction("decision"); }}>Customer declined</button>
           </>}
           {s.actor.role === "owner" && q.pdfStatus === "Failed" && <button type="button" className="button secondary" disabled={busy} onClick={() => action("quote-pdf-retry", { quoteId: q._id })}><RefreshCw /> Retry PDF</button>}
-          {s.actor.role === "owner" && ["Rejected", "Changes requested", "Expired"].includes(q.status) &&
+          {canPrepareRevision && ["Rejected", "Changes requested", "Expired"].includes(q.status) &&
             <button type="button" className="button primary" disabled={busy} onClick={() => openAction("revise")}><Copy /> Create revised quote</button>}
         </div>
       </section>}
@@ -621,7 +604,7 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
         {canShare && q.pdfStatus === "Ready" && !q.snapshot?.pricedPackage &&
           <a className="button secondary" href={`/api/documents/quote/${encodeURIComponent(q._id)}/package`} download><Download /> Download detailed package</a>}
         {readyToShare && ["Sent", "On hold"].includes(q.status) && <button type="button" className="button secondary" disabled={busy} onClick={() => openAction("share")}><Send /> Record a resend</button>}
-        {s.actor.role === "owner" && (!booking || booking.canRevisePackage) && !q.amendmentRequested &&
+        {canPrepareRevision && (!booking || booking.canRevisePackage) && !q.amendmentRequested &&
           ["Approved", "Sent", "On hold", "Accepted"].includes(q.status) &&
           <button type="button" className="button secondary" disabled={busy} onClick={() => openAction("revise")}><Copy /> Create revised quote</button>}
       </div>
@@ -1373,6 +1356,11 @@ function QuoteEditor({
         <button className="button secondary" disabled={busy || uploadingCover} onClick={save}>
           {templateMode ? "Save package template" : "Save draft"}
         </button>
+        {!templateMode && s.actor.role === "sales" && q.status === "Draft" && <button type="button" className="button primary"
+          disabled={busy || uploadingCover || dirty || q.reviewSubmittedVersion === q.version}
+          onClick={()=>action("quote-review-request",{quoteId:q._id,version:q.version})}>
+          {q.reviewSubmittedVersion === q.version ? "Sent to Owner for review" : "Send to Owner for review"}
+        </button>}
         {canApprove && (
           <button
             className="button primary"
@@ -1697,9 +1685,10 @@ function QuotePreview({ q, content: rawContent, customer, editSection, proofUrl,
         <div className="preview-option">
           {top("currency", "Currency")}
           {inline("package-total", {
-            label: "Package total", type: "number",
+            label: rawContent.options[0]?.gstMode === "Extra" ? "Price before GST" : "Package total", type: "number",
             value: rawContent.options.length === 1 && content.options.length === 1
               ? (() => { try {
+                if(rawContent.options[0].gstMode)return rawContent.options[0].unitPrice;
                 const value = quoteOptionPrice(rawContent.options[0]).totalMinor;
                 return value > 0 ? String(value / 100) : "";
               } catch { return rawContent.options[0].unitPrice; } })() : "",
@@ -1716,6 +1705,16 @@ function QuotePreview({ q, content: rawContent, customer, editSection, proofUrl,
             }),
           })}
         </div>
+        {rawContent.options.length === 1 && <div className="quote-gst-controls">
+          <label>GST in this price<select value={rawContent.options[0].gstMode || ""} onChange={event=>updateContent((previous:any)=>{
+            const current=previous.options[0];let price=current.unitPrice;
+            if(!current.gstMode){try{price=String(quoteOptionPrice(current).totalMinor/100);}catch{/* Keep the entered amount for validation. */}}
+            return {...previous,options:[{...current,quantity:1,priceBasis:"Total package",priceItems:[],discount:"0",taxAmount:"0",unitPrice:price,
+              gstMode:event.target.value || undefined,gstRate:event.target.value === "No GST"?0:Number(current.gstRate || 5)}]};
+          })}><option value="">Not specified — check before invoicing</option><option value="Included">GST included in the total</option><option value="Extra">Add GST to this price</option><option value="No GST">No GST</option></select></label>
+          {["Included","Extra"].includes(rawContent.options[0].gstMode) && <label>GST %<input type="number" min="0" max="100" step="0.01" value={rawContent.options[0].gstRate ?? ""} onChange={event=>updateContent((previous:any)=>({...previous,options:[{...previous.options[0],gstRate:Number(event.target.value)}]}))}/></label>}
+          <p><b>Final customer total: {(()=>{try{return displayMinor(quoteOptionPrice(rawContent.options[0]).totalMinor,rawContent.currency);}catch{return "Check the package price";}})()}</b><br/>{quoteGstLabel(rawContent.options[0]) || "GST was not specified. The Owner must review it before issuing an invoice."}</p>
+        </div>}
       </section>}
       {!editable && content.options.some(option => "prices" in option) && (q.snapshot || content.options.length === 1) && <PreviewSection title={q.status === "Accepted" ? "Agreed package price" : "Package price"}>
         {content.options.filter((option: any) => q.status !== "Accepted" || !q.selectedOptionId || option.id === q.selectedOptionId).map((x: any) => (
@@ -1937,7 +1936,7 @@ function Revise({ q, busy, submit }: any) {
       <h3 className="span">Create a new version</h3>
       <p className="span">
         The approved PDF and customer decision remain unchanged. A separate
-        editable version will be created. If a booking already has a draft invoice, accepting the new version replaces its invoice items and tax settings. Review them before issuing.
+        editable version will be created. Before invoice issue or coordination, accepting it updates the existing invoice draft using the package GST choice. After invoice issue or coordination, apply price/date changes in Booking changes first. Review tax method and place of supply before issuing.
       </p>
       <Field label="Revision reason" value={reason} set={setReason} area span />
       <Foot busy={busy} text="Create revision" />

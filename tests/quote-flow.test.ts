@@ -178,6 +178,29 @@ describe("quotation workflow integration", () => {
     expect((await enquiries.findOne({ _id: "destination-override" })).destination).toBe("Wayanad");
   });
 
+  it("lets assigned Sales create a revision and request Owner review without approving",async()=>{
+    const quotes=await dbmod.collection("quotes");
+    const base=await quotes.findOne({});
+    const enquiry=await(await dbmod.collection("enquiries")).findOne({_id:"enquiry-1"});
+    await(await dbmod.collection("enquiries")).insertOne({...enquiry,_id:"sales-revision-enquiry"});
+    const source={...base,_id:"sales-revision-source",groupId:"sales-revision-source",quoteNumber:"EB-Q-SALES-REVISION",status:"Changes requested",assigneeId:sales.id,enquiryId:"sales-revision-enquiry",quoteVersion:1,version:1};
+    await quotes.insertOne(source);
+    await expect(quote.reviseQuote({...sales,id:"outsider"},{quoteId:source._id,reason:"Change hotel"})).rejects.toThrow("not assigned");
+    await expect(quote.reviseQuote({...sales,role:"operations"},{quoteId:source._id,reason:"Change hotel"})).rejects.toThrow("Operations");
+    const next=await quote.reviseQuote(sales,{quoteId:source._id,reason:"Upgrade hotel and add sightseeing"});
+    const draft=await quotes.findOne({_id:next});
+    expect(draft).toMatchObject({quoteNumber:source.quoteNumber,quoteVersion:2,status:"Draft"});
+    await expect(quote.approveQuote(sales,{quoteId:next,version:1})).rejects.toThrow("Owner");
+    await expect(quote.submitQuoteReview({...sales,id:"outsider"},{quoteId:next,version:1})).rejects.toThrow("not assigned");
+    await quote.submitQuoteReview(sales,{quoteId:next,version:1});
+    const submitted=await quotes.findOne({_id:next});
+    expect(submitted.status).toBe("Draft");expect(submitted.reviewRequestedById).toBe(sales.id);
+    await quote.submitQuoteReview(sales,{quoteId:next,version:submitted.version});
+    expect(await(await dbmod.collection("notifications")).countDocuments({recordId:next,recipient:owner.id})).toBe(1);
+    expect(await(await dbmod.collection("tasks")).findOne({quoteId:next,assigneeId:owner.id,title:"Review quotation draft"})).not.toBeNull();
+    await expect(quote.reviseQuote(sales,{quoteId:next,reason:"Duplicate version"})).rejects.toThrow("current draft");
+  });
+
   it("keeps a returned quote waiting through edits and template changes until Sales sends it back", async () => {
     const enquiries = await dbmod.collection("enquiries");
     const original = await enquiries.findOne({ _id: "enquiry-1" });

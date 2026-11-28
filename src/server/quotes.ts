@@ -1,4 +1,4 @@
-import { calculateInvoice } from "@/lib/invoice-domain";
+import { invoiceFromQuote } from "@/lib/quote-invoice";
 import { z } from "zod";
 import type { ClientSession } from "mongodb";
 import { type Actor, canAccess, canWorkEnquiry } from "@/lib/domain";
@@ -444,6 +444,25 @@ export async function resubmitQuote(a: Actor, input: unknown) {
   });
 }
 
+export async function submitQuoteReview(a: Actor, input: unknown) {
+  const p = z.object({quoteId:z.string(),version:z.number().int().positive()}).strict().parse(input);
+  return transact(async s => {
+    const q = await quoteAccess(a,p.quoteId,s,true);
+    if(q.status!=="Draft")throw new Error("Save the quotation as a draft before requesting review.");
+    if(q.version!==p.version)throw new Error("409: Quotation changed. Refresh before requesting review.");
+    if(q.reviewSubmittedVersion===q.version)return q._id;
+    const dueAt=new Date(Date.now()+24*3600000).toISOString();
+    const result=await(await collection("quotes")).updateOne({_id:q._id,org:a.org,version:p.version},{$set:{reviewRequestedAt:now(),reviewRequestedById:a.id,reviewSubmittedVersion:p.version+1,updatedAt:now()},$inc:{version:1}},{session:s});
+    if(!result.matchedCount)throw new Error("409: Quotation changed. Refresh before requesting review.");
+    for(const person of await activeOwners(a,s)){
+      await task(a,`quote:review:${q._id}:${person._id}`,"Review quotation draft",person._id,dueAt,q._id,q.enquiryId,"To do",s);
+      await notify(a,person._id,`quote-review:${q._id}:${p.version}:${person._id}`,"Quotation draft ready for your review",q._id,s);
+    }
+    await audit(a,q._id,"Quotation draft sent to Owner for review",s);
+    return q._id;
+  });
+}
+
 export async function approveQuote(a: Actor, input: unknown) {
   owner(a);
   const p = z
@@ -561,7 +580,7 @@ export async function approveQuote(a: Actor, input: unknown) {
       {
         org: a.org,
         quoteId: q._id,
-        title: "Prepare quotation",
+        title: {$in:["Prepare quotation","Review quotation draft"]},
         status: { $nin: ["Done", "Cancelled"] },
       },
       {
@@ -586,13 +605,12 @@ export async function approveQuote(a: Actor, input: unknown) {
 }
 
 export async function reviseQuote(a: Actor, input: unknown) {
-  owner(a);
   const p = z
     .object({ quoteId: z.string(), reason: z.string().trim().min(3).max(3000) })
     .strict()
     .parse(input);
   return transact(async (s) => {
-    const q = await quoteAccess(a, p.quoteId, s);
+    const q = await quoteAccess(a, p.quoteId, s, true);
     if (
       ![
         "Approved",
@@ -636,6 +654,9 @@ export async function reviseQuote(a: Actor, input: unknown) {
     const next = id(),
       quoteVersion = (latest?.quoteVersion || q.quoteVersion) + 1,
       raw = structuredClone(q.content || q.snapshot?.content);
+    if(booked?.serviceStart && booked?.serviceEnd){
+      raw.dateScope="Exact";raw.startDate=booked.serviceStart;raw.endDate=booked.serviceEnd;raw.dateLabel="";
+    }
     delete raw.advanceAmountMinor;
     raw.options = (raw.options || []).map((o: any) => {
       const {
@@ -860,9 +881,9 @@ async function applyAgreedPackage(a: Actor, booking: Row, quote: Row, selectedId
   const paid = Number(booking.verifiedPaidMinor || 0);
   await (await collection("bookingAgreementHistory")).insertOne({_id: booking._id + ":v" + booking.quoteVersion, version: 1, org: a.org, bookingId: booking._id,
     agreement: booking.agreementSnapshot, invoiceDraft: invoice, replacedAt: now(), replacedBy: a.id}, {session});
-  const line = {id: id(), kind: "Charge", hsnCode: "998552", description: content.title || "Travel package", quantity: 1, unitPrice: totalMinor / 100, gstRate: 0};
-  const totals = calculateInvoice([line], "No GST", 0, false);
-  if (!protectedAgreement && invoice) await (await collection("invoices")).updateOne({_id: invoice._id}, {$set: {lines: totals.lines, totals, totalMinor, taxMode: "No GST", tcsRate: 0, updatedAt: now()}, $inc: {version: 1}}, {session});
+  const company = await getActiveInvoiceTemplate(a,session);
+  const draftInvoice = invoiceFromQuote(selected,totalMinor,content.title || "Travel package",company.roundTaxToRupee);
+  if (!protectedAgreement && invoice) await (await collection("invoices")).updateOne({_id:invoice._id},{$set:{...draftInvoice,updatedAt:now()},$inc:{version:1}},{session});
   await (await collection("bookings")).updateOne({_id: booking._id}, {$set: {quoteId: quote._id, quoteVersion: quote.quoteVersion, agreementSnapshot, totalMinor,
     destination: content.destinations, serviceStart: content.startDate, serviceEnd: content.endDate,
     expectedTravellers: {adults: content.adults, childrenAges: content.childrenAges, infants: content.infants},

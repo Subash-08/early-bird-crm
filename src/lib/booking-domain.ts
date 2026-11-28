@@ -1,3 +1,4 @@
+import { packageText } from "./package-document";
 import { z } from "zod";
 import { minor } from "./quote-domain";
 import { panNumber, passportNumber } from "./identity-numbers";
@@ -108,6 +109,7 @@ export const releaseSchema = z
     version: z.number().int().positive(),
     coordinationMode: z.enum(["direct", "internal"]).default("internal"),
     coordinatorId: z.string().max(160).optional(),
+    simpleCoordination: z.boolean().default(false),
     operationsAssigneeIds: z.array(z.string().min(1)).max(20),
     overrideReason: text(2000),
   })
@@ -121,6 +123,15 @@ export const releaseSchema = z
       message: "Choose active Operations staff for an internal assignment, or leave staff empty for agency coordination.",
     },
   );
+
+/** Only operational fields from the accepted package; no prices, invoice or internal notes. */
+export function operationalTripPlan(content:any={}){
+ const pick=(row:any,fields:string[])=>Object.fromEntries(fields.filter(key=>["string","number","boolean"].includes(typeof row?.[key])).map(key=>[key,typeof row[key]==="string"?packageText(row[key]):row[key]]));
+ return {...pick(content,["title","summary","destinations","dateLabel","startDate","endDate","adults","childrenAges","infants"]),
+  stays:(content.stays||[]).map((row:any)=>pick(row,["id","city","property","checkIn","checkOut","nights","roomType","rooms","occupancy","mealPlan"])),
+  transport:(content.transport||[]).map((row:any)=>pick(row,["id","mode","responsibility","from","to","date","time","vehicle","provider","details"])),
+  itinerary:(content.itinerary||[]).map((row:any)=>pick(row,["id","day","date","title","city","pickupWindow","duration","activities","transfers","stay","meals","notes"]))};
+}
 
 export function publicBookingForRole(booking: any, role: string) {
   if (role === "owner" || role === "sales") {
@@ -137,10 +148,11 @@ export function publicBookingForRole(booking: any, role: string) {
   }
   const safe: Record<string, any> = {};
   // Allowlist prevents newly added commercial fields from leaking to drivers.
-  for (const key of ["_id", "org", "version", "bookingNumber", "customerId", "salesAssigneeId", "ownerId", "status", "serviceStart", "serviceEnd", "destination", "operationsReleased", "operationsAssigneeIds", "operationsChecklist", "tripCompletedAt", "updatedAt", "createdAt"]) {
+  for (const key of ["_id", "org", "version", "bookingNumber", "customerId", "salesAssigneeId", "ownerId", "status", "serviceStart", "serviceEnd", "destination", "operationsReleased", "operationsAssigneeIds", "operationsChecklist", "tripCompletedAt", "operationsCoordinatorName", "packageChangePending", "updatedAt", "createdAt"]) {
     if (key in booking) safe[key] = structuredClone(booking[key]);
   }
   safe.travellers = (booking.travellers || []).filter((t: any) => !t.cancelled).map((t: any) => ({ id: t.id, name: t.name, type: t.type, lead: t.lead, phone: t.lead ? t.phone : "", notes: t.notes }));
+  safe.tripPlan=operationalTripPlan(booking.agreementSnapshot?.content);
   if (booking.paymentTracking === false) safe.paymentTracking = false;
   return safe;
 }

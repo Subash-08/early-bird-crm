@@ -96,3 +96,11 @@ describe("Phase 3 booking rules", () => {
     expect(safe.destination).toBe("Munnar");
   });
 });
+
+it("shares only quotation trip fields with Operations, excluding commercial and identity data",()=>{
+ const source={_id:"trip",operationsAssigneeIds:["driver"],operationsCoordinatorName:"Sales lead",agreementSnapshot:{content:{title:"Kerala trip",summary:"Public programme",adults:2,internalNotes:"SECRET INTERNAL",options:[{totalMinor:5500000,internalCost:"40000"}],stays:[{id:"stay",property:"Sample Hotel",costMinor:400000,supplierId:"private"}],transport:[{id:"leg",mode:"Car",from:"Kochi",to:"Munnar",details:"Private transfer",supplierCost:30000}],itinerary:[{day:1,title:"Arrival",activities:"Waterfalls",marginMinor:5000}]}},totalMinor:5500000,payer:{pan:"PRIVATE"},travellers:[{name:"Guest",lead:true,phone:"123",passportNumber:"PRIVATE"}]};
+ const safe=publicBookingForRole(source,"operations");
+ expect(safe.tripPlan.title).toBe("Kerala trip");expect(safe.tripPlan.stays[0].property).toBe("Sample Hotel");
+ expect(JSON.stringify(safe)).not.toMatch(/SECRET|PRIVATE|internalCost|totalMinor|supplierCost|marginMinor|costMinor|supplierId/);
+ expect(safe.agreementSnapshot).toBeUndefined();expect(safe.payer).toBeUndefined();
+});

@@ -31,7 +31,7 @@ export async function bookingPaymentRegister(actor: Actor, params: URLSearchPara
       paymentTracking: 1, verifiedPaidMinor: 1, refundedMinor: 1, refundPendingMinor: 1, unappliedCreditMinor: 1, outstandingMinor: 1,
       customerName: { $ifNull: [{ $first: "$customer.name" }, "Customer"] } } },
     ...bookingFinanceLookups(actor.org, "_id") ];
-  const totals = new Map<string, {currency:string;received:number;pending:number;due:number;refundDue:number;refunded:number}>();
+  const totals = new Map<string, {currency:string;received:number;pending:number;due:number;refundDue:number;refunded:number;credit:number}>();
   const rows: any[] = []; let count = 0;
   const cursor = (await collection("bookings")).aggregate(stages);
   try {
@@ -41,9 +41,9 @@ export async function bookingPaymentRegister(actor: Actor, params: URLSearchPara
       if (view === "due" && (!finance.tracking || !finance.balanceMinor)) continue;
       if (view === "refund" && (!finance.tracking || (!finance.creditMinor && !finance.refundPendingMinor))) continue;
       if (finance.tracking) {
-        const total = totals.get(finance.currency) || {currency:finance.currency,received:0,pending:0,due:0,refundDue:0,refunded:0};
+        const total = totals.get(finance.currency) || {currency:finance.currency,received:0,pending:0,due:0,refundDue:0,refunded:0,credit:0};
         total.received += finance.verifiedMinor; total.pending += finance.pendingMinor; total.due += finance.balanceMinor;
-        total.refundDue += finance.refundPendingMinor; total.refunded += finance.refundedMinor; totals.set(finance.currency,total);
+        total.refundDue += finance.refundPendingMinor; total.refunded += finance.refundedMinor; total.credit += Math.max(0,finance.creditMinor-finance.refundPendingMinor); totals.set(finance.currency,total);
       }
       if (count >= (page-1)*size && rows.length < size) rows.push({id:booking._id,number:booking.bookingNumber,customer:booking.customerName,destination:booking.destination,status:booking.status,invoiceStatus:booking.invoiceStatus || "Draft",finance});
       count++;

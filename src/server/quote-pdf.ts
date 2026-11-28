@@ -521,6 +521,7 @@ export async function buildQuotePdf(snapshot: any, kind: "quotation" | "package"
       p.page.drawRectangle({ x: M, y: p.y - 43, width: 2, height: 43, color: CYAN });
       drawRich(p, [{ text: option.prices[0], bold: true }], M + 14, p.y - 27, 15, NAVY);
       p.y -= 55;
+      if(option.prices.length>1)paragraph(p,option.prices.slice(1).join(" "));
     }
   } else if (!snapshot.draftProof) rows("Package price", content.options.map((option) => ({
     title: option.name, details: [...("prices" in option ? option.prices as string[] : []), option.description, option.hotel && `Stay: ${option.hotel}`, option.mealPlan && `Meal plan: ${option.mealPlan}`],

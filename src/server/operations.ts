@@ -1466,7 +1466,7 @@ export async function saveTravelDocument(a: Actor, input: unknown) {
 export async function completeTrip(a: Actor, input: unknown) {
   coordinator(a);
   const p = z
-    .object({ bookingId: z.string(), version: z.number(), manual: z.boolean().default(false), note: z.string().trim().max(2000).default("") })
+    .object({ bookingId: z.string(), version: z.number(), manual: z.boolean().default(false), confirmOutstanding: z.boolean().default(false), note: z.string().trim().max(2000).default("") })
     .strict()
     .parse(input);
   return transact(async (s) => {
@@ -1476,6 +1476,10 @@ export async function completeTrip(a: Actor, input: unknown) {
       throw new Error("403: Owner confirmation and a completion note are required.");
     if (!p.manual && !booking.operationsReleased) throw new Error("Start coordination before completing this trip.");
     if (booking.status === "Trip completed") return booking._id;
+    if(p.manual && booking.paymentTracking !== false && !p.confirmOutstanding){
+      const pending=await(await collection("payments")).findOne({org:a.org,bookingId:booking._id,status:"Pending verification"},{session:s,projection:{_id:1}});
+      if(Number(booking.outstandingMinor || 0)>0 || pending)throw new Error("Review pending payments, or confirm that collection will remain open after trip completion.");
+    }
     if (p.manual && (booking.packageChangePending || await (await collection("bookingChanges")).findOne({
       org: a.org, bookingId: booking._id, status: { $in: ["Pending review", "Awaiting customer"] },
     }, { session: s, projection: { _id: 1 } })))
@@ -1526,6 +1530,7 @@ export async function completeTrip(a: Actor, input: unknown) {
           tripCompletedById: a.id,
           tripCompletionMethod: p.manual ? "Owner confirmation" : "Checklist",
           tripCompletionNote: p.note,
+          completionWithPaymentsOpen: p.manual && p.confirmOutstanding,
           settlementOutstanding: booking.paymentTracking !== false,
           updatedAt: now(),
         },

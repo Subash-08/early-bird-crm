@@ -1,3 +1,5 @@
+import { indiaIso } from "@/lib/workspace-time";
+import { bookingListSummary,quotationListSummary } from "./list-summaries";
 import { z } from "zod";
 import type { ClientSession } from "mongodb";
 import { collection, client, db, type Row } from "./db";
@@ -195,6 +197,8 @@ export async function customerDetail(a: Actor, customerId: string) {
     ).sort({ dueAt: -1 }).limit(50).toArray(),
   ]);
   const bookingIds = bookings.map((booking) => booking._id);
+
+
   const quoteScope = a.role === "owner" ? {} : {
     $or: [{ assigneeId: a.id }, { enquiryId: { $in: enquiries.map((enquiry) => enquiry._id) } }],
   };
@@ -304,12 +308,14 @@ export async function snapshot(
     !recordId && (from || to)
       ? {
           [field]: {
-            ...(from ? { $gte: dateOnly ? from : `${from}T00:00:00.000Z` } : {}),
-            ...(to ? { $lte: dateOnly ? to : `${to}T23:59:59.999Z` } : {}),
+            ...(from ? { $gte: dateOnly ? from : indiaIso(`${from}T00:00`) } : {}),
+            ...(to ? { $lte: dateOnly ? to : new Date(new Date(indiaIso(`${to}T00:00`)).getTime()+86400000-1).toISOString() } : {}),
           },
         }
       : {};
   let pagination = { page, pageSize, total: 0, totalPages: 1 };
+  let listSummary: Record<string,number>|undefined;
+  let acceptedBookingQueue: {count:number;rows:Row[]}|undefined;
   const setPagination = (total: number) => {
     pagination = {
       page,
@@ -322,8 +328,8 @@ export async function snapshot(
   const needBookings = needs("bookings", "operations", "settlements");
   const needPayments = needs("bookings");
   const needInvoices = needs("bookings");
-  const needOperations = needs("operations");
-  const needSettlementLinks = needs("operations", "settlements");
+  const needOperations = needs(); // Deferred catalogue/details are retained only for legacy all-scope consumers.
+  const needSettlementLinks = needs("settlements");
   const needEnquiries = needs("enquiries", "quotations");
   const needCustomers = needs("customers", "enquiries", "quotations");
   const needTasks = needs("tasks");
@@ -337,6 +343,7 @@ export async function snapshot(
         ? { org: a.org, salesAssigneeId: a.id }
         : { org: a.org, operationsReleased: true, operationsAssigneeIds: a.id };
   const bookingIsPrimary = ["bookings", "operations", "settlements"].includes(scope);
+  const matchingCustomerIds=matcher&&["bookings","quotations"].includes(scope)?await(await collection("customers")).distinct("_id",{org:a.org,$or:[{name:matcher},{phone:matcher},{email:matcher}]}):[];
   const bookingFilter = {
     ...bookingAccess,
     ...(recordId ? { _id: recordId } : {}),
@@ -347,11 +354,14 @@ export async function snapshot(
       : {}),
     ...(bookingIsPrimary ? dateRange("serviceStart", true) : {}),
     ...(bookingIsPrimary && matcher
-      ? { $and: [{ $or: [{ bookingNumber: matcher }, { destination: matcher }, { status: matcher }] }] }
+      ? { $and: [{ $or: [{ bookingNumber: matcher }, { destination: matcher }, { status: matcher }, {customerId:{$in:matchingCustomerIds}}] }] }
       : {}),
   };
-  if (needBookings && bookingIsPrimary)
-    setPagination(await (await collection("bookings")).countDocuments(bookingFilter));
+  if(needBookings&&bookingIsPrimary){
+    if(scope==="bookings"&&!recordId&&a.role!=="operations"){
+      listSummary=await bookingListSummary(a.org,bookingFilter);setPagination(listSummary.total);
+    }else setPagination(await(await collection("bookings")).countDocuments(bookingFilter));
+  }
   const bookings = needBookings ? (
     await (
       await collection("bookings")
@@ -363,6 +373,20 @@ export async function snapshot(
       .toArray()
   ).map((booking) => publicBookingForRole(booking, a.role)) : [];
   const bookingIds = bookings.map((booking) => booking._id);
+  if(bookings.length&&a.role!=="operations"){
+    const names=new Map((await(await collection("customers")).find({org:a.org,_id:{$in:bookings.map(row=>row.customerId)}},{projection:{name:1}}).toArray()).map(row=>[row._id,row.name]));
+    for(const booking of bookings)booking.customerName=names.get(booking.customerId)||booking.payer?.name||"Customer";
+  }
+
+  if(scope === "operations" && a.role === "owner" && bookingIds.length){
+    const pending=await(await collection("payments")).aggregate([
+      {$match:{org:a.org,bookingId:{$in:bookingIds},status:"Pending verification"}},
+      {$group:{_id:"$bookingId",amount:{$sum:"$amountMinor"}}}
+    ]).toArray();
+    const amounts=new Map(pending.map(row=>[row._id,row.amount]));
+    for(const booking of bookings)booking.pendingPaymentMinor=amounts.get(booking._id)||0;
+  }
+
   if (scope === "settlements" && bookings.length && a.role !== "operations") {
     const changes = await (await collection("bookingChanges")).aggregate([
       { $match: { org: a.org, bookingId: { $in: bookingIds } } },
@@ -629,16 +653,28 @@ export async function snapshot(
     ...(quoteIsPrimary && assigneeId && a.role === "owner" ? { assigneeId } : {}),
     ...(quoteIsPrimary ? dateRange("updatedAt") : {}),
     ...(quoteIsPrimary && matcher
-      ? { $and: [{ $or: [{ quoteNumber: matcher }, { status: matcher }, { "content.title": matcher }] }] }
+      ? { $and: [{ $or: [{ quoteNumber: matcher }, { status: matcher }, { "content.title": matcher }, {"content.destinations":matcher}, {customerId:{$in:matchingCustomerIds}}] }] }
       : {}),
   };
-  if (needQuotes && quoteIsPrimary)
-    setPagination(await (await collection("quotes")).countDocuments(quoteFilter));
+  if(needQuotes&&quoteIsPrimary&&a.role!=="operations"){
+    listSummary=await quotationListSummary(a.org,quoteFilter);setPagination(listSummary.total);
+  }
+  if(needQuotes&&scope==="bookings"&&a.role!=="operations"){
+    const queueFilter={...(a.role==="sales"?{assigneeId:a.id}:assigneeId?{assigneeId}:{}),
+      ...(status?{_id:"__no_unbooked_status__"}:{}),
+      ...(from||to?{"snapshot.content.startDate":{...(from?{$gte:from}:{}),...(to?{$lte:to}:{})}}:{}),
+      ...(matcher?{$or:[{quoteNumber:matcher},{"content.title":matcher},{"snapshot.content.destinations":matcher},{customerId:{$in:matchingCustomerIds}}]}:{})};
+    acceptedBookingQueue=await acceptedQuotesWithoutBooking(a.org,queueFilter,10);
+    if(acceptedBookingQueue.rows.length){
+      const names=new Map((await(await collection("customers")).find({org:a.org,_id:{$in:acceptedBookingQueue.rows.map(row=>row.customerId)}},{projection:{name:1}}).toArray()).map(row=>[row._id,row.name]));
+      for(const quote of acceptedBookingQueue.rows)quote.customerName=names.get(quote.customerId)||"Customer";
+    }
+  }
   const quotes =
     !needQuotes || a.role === "operations"
       ? []
       : scope === "bookings"
-      ? (await acceptedQuotesWithoutBooking(a.org, a.role === "sales" ? { assigneeId: a.id } : {}, 100)).rows
+      ? acceptedBookingQueue?.rows || []
       : (
           await (
             await collection("quotes")
@@ -666,8 +702,7 @@ export async function snapshot(
       const related = await (await collection("customers")).find({
         org: a.org,
         _id: { $in: missingCustomerIds },
-        ...(a.role === "owner" ? {} : { assigneeId: a.id }),
-      }, { projection: { pan: 0, passportNumber: 0 } }).toArray();
+      }, { projection: { name:1,phone:1 } }).toArray();
       customers = [...customers, ...related];
     }
   }
@@ -756,6 +791,8 @@ export async function snapshot(
             .toArray()
         : [],
     pagination,
+    listSummary,
+    acceptedBookingCount:acceptedBookingQueue?.count,
     limited: false,
     scope,
   };

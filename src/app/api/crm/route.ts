@@ -25,6 +25,7 @@ import {
   saveQuote,
   returnQuote,
   resubmitQuote,
+  submitQuoteReview,
   approveQuote,
   reviseQuote,
   keepAcceptedPackage,
@@ -249,6 +250,9 @@ export async function POST(req: Request) {
         break;
       case "quote-return":
         result = await returnQuote(a, body.data);
+        break;
+      case "quote-review-request":
+        result = await submitQuoteReview(a,body.data);
         break;
       case "quote-resubmit":
         result = await resubmitQuote(a, body.data);

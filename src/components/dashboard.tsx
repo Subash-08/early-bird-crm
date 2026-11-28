@@ -40,7 +40,7 @@ export function Dashboard({ overview, actor, staff, go, openAlert }: {
         action={() => document.getElementById("overview-due")?.focus()} />
       <OverviewMetric icon={CheckSquare} label="Open tasks" value={overview.openTaskCount} action={() => go("tasks")} />
       {overview.crm && <OverviewMetric icon={Inbox} label="Open enquiries" value={overview.crm.enquiryCount} action={() => go("enquiries")} />}
-      {overview.crm && <OverviewMetric icon={FileSpreadsheet} label="Open quotations" value={overview.crm.quoteCount} action={() => go("quotations")} />}
+      {overview.crm && <OverviewMetric icon={FileSpreadsheet} label="Open quotations" value={overview.crm.quoteCount} note={overview.crm.acceptedQuoteCount?`${overview.crm.acceptedQuoteCount} accepted, awaiting booking`:undefined} action={() => go("quotations")} />}
       <OverviewMetric icon={operations ? Route : ClipboardCheck} label={bookingTitle} value={overview.bookingCount} action={() => go(bookingView)} />
       <OverviewMetric icon={Bell} label="Unread alerts" value={overview.unreadCount} action={() => go("notifications")} />
     </div>

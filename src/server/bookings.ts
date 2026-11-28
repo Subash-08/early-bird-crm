@@ -1,3 +1,4 @@
+import { invoiceFromQuote } from "@/lib/quote-invoice";
 import { Binary, type ClientSession } from "mongodb";
 import { z } from "zod";
 import type { Actor } from "@/lib/domain";
@@ -132,6 +133,7 @@ export async function convertAcceptedQuote(a: Actor, input: unknown) {
     ).findOne({ _id: quote.customerId, org: a.org }, { session: s });
     if (!customer) throw new Error("Customer record is missing.");
     const selected = acceptedOption(quote);
+    const invoiceTemplate = await getActiveInvoiceTemplate(a, s);
     const bookingId = id();
     const bookingNumber = await nextNumber("BK", a, s);
     const totalMinor = Number(selected.totalMinor || 0);
@@ -233,36 +235,8 @@ export async function convertAcceptedQuote(a: Actor, input: unknown) {
         status: "Draft",
         invoiceVersion: 1,
         currency: quote.acceptedSnapshot.content.currency,
-        lines: [
-          {
-            id: id(),
-            kind: "Charge",
-            hsnCode: "998552",
-            description: quote.acceptedSnapshot.content.title || "Travel package",
-            quantity: 1,
-            unitPrice: totalMinor / 100,
-            unitPriceMinor: totalMinor,
-            taxableMinor: totalMinor,
-            gstRate: 0,
-            gstMinor: 0,
-          },
-        ],
-        taxMode: "No GST",
-        placeOfSupply: "",
-        buyerStateCode: "",
-        dueDate: "",
-        tcsRate: 0,
-        copyLabels: defaultInvoiceTemplate.copyLabels,
-        totals: {
-          taxableMinor: totalMinor,
-          cgstMinor: 0,
-          sgstMinor: 0,
-          igstMinor: 0,
-          totalGstMinor: 0,
-          tcsMinor: 0,
-          grandTotalMinor: totalMinor,
-        },
-        totalMinor,
+        ...invoiceFromQuote(selected,totalMinor,quote.acceptedSnapshot.content.title || "Travel package",invoiceTemplate.roundTaxToRupee),
+        placeOfSupply: "", buyerStateCode: "", dueDate: "", copyLabels: defaultInvoiceTemplate.copyLabels,
         createdAt: now(),
         updatedAt: now(),
       },
@@ -1060,7 +1034,8 @@ export async function releaseOperations(a: Actor, input: unknown) {
     ) : null;
     if (direct && p.coordinatorId && (!directLead || (directLead.role !== "owner" && directLead._id !== booking.salesAssigneeId)))
       throw new Error("Choose an active Owner or the assigned Sales lead.");
-    const checklist = serviceChecklist(booking);
+    const simpleCoordination = direct || p.simpleCoordination;
+    const checklist = simpleCoordination ? Array.from({length:direct?1:people.length},()=>({id:id(),label:"Review the accepted trip plan",status:"Pending",confirmationReference:""})) : serviceChecklist(booking);
     if (!checklist.length) {
       if (!direct) throw new Error("The accepted quotation has no agency service to release.");
       checklist.push({
@@ -1112,7 +1087,7 @@ export async function releaseOperations(a: Actor, input: unknown) {
         a,
         assigneeId,
         `booking:ops:${booking._id}:${item.id}`,
-        `New booking service assigned: ${item.label}`,
+        simpleCoordination ? "Trip plan assigned for coordination" : `New booking service assigned: ${item.label}`,
         booking._id,
         s,
       );

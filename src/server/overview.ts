@@ -57,6 +57,7 @@ export async function workspaceOverview(actor: Actor, now = new Date()) {
         destination: String(row.destination || ""), stage: row.reviewNeeded ? "Needs review" : String(row.stage),
       })),
       quoteCount: quoteCount + accepted.count,
+      acceptedQuoteCount:accepted.count,
       quotes: [...accepted.rows, ...quoteRows].slice(0, queueSize).map(row => ({
         id: row._id, number: String(row.quoteNumber || ""), title: String(row.content?.title || ""),
         status: String(row.status), pdfStatus: String(row.pdfStatus || ""),

@@ -70,7 +70,9 @@ export function Bookings({
           (quote: Row) =>
             quote.status === "Accepted" && !converted.has(quote._id),
         );
-  const rows = s.bookings.filter((booking: Row) =>
+  const summary=s.listSummary;
+  const acceptedCount=Number(s.acceptedBookingCount ?? accepted.length);
+  const rows = s.scope === "bookings" ? s.bookings : s.bookings.filter((booking: Row) =>
     [booking.bookingNumber, booking.destination, booking.status]
       .join(" ")
       .toLowerCase()
@@ -109,15 +111,15 @@ export function Bookings({
           </p>
         </div>
         <span className="booking-lock">
-          <ShieldCheck /> Owner starts service coordination
+          <ShieldCheck /> Owner chooses the coordinator
         </span>
       </div>
       {accepted.length > 0 && (
         <section className="panel conversion-panel">
           <div>
             <b>
-              {accepted.length} accepted quotation
-              {accepted.length === 1 ? " is" : "s are"} ready
+              {acceptedCount} accepted quotation
+              {acceptedCount === 1 ? " is" : "s are"} ready
             </b>
             <p>Create a booking from the accepted package. Repeated clicks will not create another booking.</p>
           </div>
@@ -131,41 +133,19 @@ export function Bookings({
                   run("booking-create", { quoteId: quote._id })
                 }
               >
-                <Plus /> Create {quote.quoteNumber}
+                <Plus /> Create {quote.quoteNumber} · {quote.customerName || "Customer"}
               </button>
             ))}
           </div>
         </section>
       )}
-      <p className="form-help">Counts below refer to the bookings on this page.</p>
-      <div className="quote-metrics">
-        {rows.some((row: Row) => row.paymentTracking !== false) && <><Metric
-          label="Awaiting advance"
-          value={
-            rows.filter((row: Row) => row.status === "Awaiting advance").length
-          }
-        />
-        <Metric
-          label="Payment review"
-          value={
-            s.payments.filter(
-              (row: Row) => row.status === "Pending verification",
-            ).length
-          }
-        /></>}
-        <Metric
-          label="Ready to coordinate"
-          value={
-            rows.filter(
-              (row: Row) => ["Ready for coordination", "Ready for operations release"].includes(row.status),
-            ).length
-          }
-        />
-        <Metric
-          label="Coordination started"
-          value={rows.filter((row: Row) => row.operationsReleased && !["Cancelled", "Trip completed"].includes(row.status)).length}
-        />
-      </div>
+      {acceptedCount>accepted.length&&<p className="form-help">Showing {accepted.length} ready quotations. Open <Link href="/quotations">Quotations</Link> and filter Accepted to find the others.</p>}
+      {summary&&<><p className="form-help">Summary for all matching bookings. Payment review counts bookings with unverified payments.</p><div className="quote-metrics">
+        <Metric label="Bookings" value={summary.total}/>
+        <Metric label="Coordinator not chosen" value={summary.toCoordinate}/>
+        <Metric label="Coordination started" value={summary.coordinating}/>
+        <Metric label="Payments to review" value={summary.paymentReview}/>
+      </div></>}
       <section className="panel booking-list">
         {rows.map((booking: Row) => (
           <Link className="booking-card" key={booking._id}
@@ -176,7 +156,7 @@ export function Bookings({
             <div>
               <b>{booking.bookingNumber}</b>
               <small>
-                {booking.destination || "Destination not set"} ·{" "}
+                {booking.customerName && <>{booking.customerName} · </>}{booking.destination || "Destination not set"} ·{" "}
                 {booking.serviceStart || "Dates pending"}
               </small>
             </div>
@@ -231,7 +211,6 @@ function BookingDetail({ s, booking, busy, close, run, standalone = false }: any
   const invoice = invoices.find((item: Row) => item._id === booking.invoiceId && ["Draft", "Issued"].includes(item.status))
     || invoices.find((item: Row) => item.status === "Issued")
     || invoices.find((item: Row) => item.status === "Draft");
-  const operations = s.staff.filter((person: Row) => person.role === "operations" && person.status === "active");
   const title = `${booking.bookingNumber} · ${booking.destination || "Destination pending"}`;
   const changesUrl = `/settlements/${encodeURIComponent(booking._id)}`;
   const customerName = booking.customerName || s.customers?.find((person: Row) => person._id === booking.customerId)?.name
@@ -275,9 +254,9 @@ function BookingDetail({ s, booking, busy, close, run, standalone = false }: any
     : booking.status === "Awaiting advance" && !booking.operationsReleased && booking.paymentTracking !== false ?
       { label: "Open payments", detail: "Review the advance received for this booking.", tab: "payments" as const }
     : booking.operationsReleased ?
-      { label: "Open trip details", detail: "Review services and their confirmation status.", href: `/operations/${encodeURIComponent(booking._id)}` }
+      { label: "Open trip details", detail: "Review the accepted package and coordinator.", href: `/operations/${encodeURIComponent(booking._id)}` }
     : owner ?
-      { label: "Open trip checklist", detail: "Choose who will coordinate the trip when it is ready.", tab: "operations" as const }
+      { label: "Open trip details", detail: "Choose who will coordinate the trip when it is ready.", tab: "operations" as const }
     : invoice?.status === "Draft" && canViewFinance ?
       { label: "Check billing details", detail: "The Owner can issue the invoice after reviewing the draft.", tab: "people" as const }
     : { label: "Review trip", detail: "The Owner will start coordination when the booking is ready.", tab: "operations" as const };
@@ -310,7 +289,7 @@ function BookingDetail({ s, booking, busy, close, run, standalone = false }: any
           : booking.travellers?.find((person: Row) => person.lead)?.name || "Needs details"}</b></div>
       </section>
       {canViewFinance && <>
-        <BookingTripActions key={booking.version} booking={booking} actor={s.actor} busy={busy} run={run} />
+        <BookingTripActions key={booking.version} booking={booking} actor={s.actor} busy={busy} run={run} pendingMinor={pendingMinor} openPayments={()=>setTab("payments")} />
         {booking.paymentTracking !== false && <BookingMoney booking={booking} pendingMinor={pendingMinor} />}
         {owner && booking.paymentTracking === false && !booking.financialClosed && booking.status !== "Cancelled" &&
           <button type="button" className="button secondary" disabled={busy} onClick={() => {
@@ -330,8 +309,8 @@ function BookingDetail({ s, booking, busy, close, run, standalone = false }: any
         busy={busy} run={run} onDirtyChange={setInvoiceDirty} openPeople={() => changeTab("people")} />}
     {tab === "payments" && canViewFinance && booking.paymentTracking !== false &&
       <Payments s={s} booking={booking} rows={payments} pendingMinor={pendingMinor} busy={busy} run={run} />}
-    {tab === "operations" && <><AgreedTripDetails booking={booking} /><BookingTripActions key={booking.version} booking={booking} actor={s.actor} busy={busy} run={run}/></>}
-    {tab === "operations" && <Operations s={s} booking={booking} staff={operations} busy={busy} run={run} />}
+    {tab === "operations" && <><AgreedTripDetails booking={booking} /><BookingTripActions key={booking.version} booking={booking} actor={s.actor} busy={busy} run={run} pendingMinor={pendingMinor} openPayments={()=>setTab("payments")}/></>}
+    {tab === "operations" && <Operations s={s} booking={booking} busy={busy} run={run} />}
   </>;
   return standalone ? <section className="panel booking-record-page" aria-label={title}>
     <div className="booking-record-title">
@@ -759,11 +738,14 @@ function InvoiceEditor({ s, booking, invoice, busy, run, openPeople, onDirtyChan
           <InvoiceDocumentEditor preview template={s.invoiceTemplate} booking={booking} data={data} setData={setData} updateLine={updateLine} totals={totals} calculationError={calculationError} busy={busy}/>
         </section>
       </div>
+      {totals && data.taxMode !== "No GST" && totals.totalGstMinor === 0 && <p className="warning-box" role="status">A GST method is selected, but no GST amount is calculated. Check the GST % on charge rows, or choose No GST if that is intended.</p>}
       {(booking.packageChangePending || booking.openBookingChange) && <p role="status">Resolve the open booking or package change before issuing this invoice.</p>}
       {totals && totals.grandTotalMinor !== booking.totalMinor && <div className="warning-box"><b>Total does not match booking</b>
         <p>Agreed booking {money(booking.totalMinor,booking.currency)} · Invoice draft {money(totals.grandTotalMinor,booking.currency)} · Difference {money(Math.abs(totals.grandTotalMinor-booking.totalMinor),booking.currency)}.</p>
-        <p>For a different agreed price, revise the quotation before invoice issue. After invoice issue or coordination starts, apply a booking change first. Editing descriptions or splitting charge rows can keep the same total.</p>
-        <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}`}>Change agreed booking amount</Link></div>}
+        <p>The booking total is the final amount the customer agrees to pay, including any applicable tax. Adding GST on top increases the invoice total. If the agreed total already includes GST, adjust the taxable charge rows to keep that final total. If the customer agrees to pay extra, request a booking change and record their confirmation. Do not create another booking.</p>
+        {booking.invoiceStatus !== "Issued" && !booking.operationsReleased && <p>Before invoice issue or coordination, you can also revise the accepted quotation, get approval and record customer acceptance. This updates the existing booking and its invoice draft; it does not start another booking.</p>}
+        <div className="booking-record-links">{booking.quoteId && <Link className="button secondary" href={`/quotations/${encodeURIComponent(booking.quoteId)}`}>Open agreed quotation</Link>}
+        <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}`}>Request agreed price change</Link></div></div>}
       <div className="invoice-editor-foot">
         <div className="booking-record-links">
           <button className="button secondary" disabled={busy || !dirty || !totals}><Check /> Save invoice draft</button>
@@ -1098,137 +1080,22 @@ function AdvanceAmend({ booking, busy, submit }: any) {
   );
 }
 
-function Operations({ s, booking, staff, busy, run }: any) {
-  const [mode, setMode] = useState<"direct" | "internal">("direct");
-  const coordinators = s.staff.filter((person: Row) => person.status === "active" &&
-    (person.role === "owner" || person._id === booking.salesAssigneeId));
-  const [coordinatorId, setCoordinatorId] = useState(booking.salesAssigneeId || s.actor.id);
-  const [selected, setSelected] = useState<string[]>(
-    booking.operationsAssigneeIds || [],
-  );
-  const [reason, setReason] = useState("");
-  if (booking.status === "Trip completed") return <div className="booking-empty"><ClipboardCheck /><b>Trip completed</b><p>{booking.tripCompletionNote || "The trip is recorded as complete."}</p>
-    {booking.operationsReleased && <Link className="button secondary" href={`/operations/${encodeURIComponent(booking._id)}`}>View trip records</Link>}</div>;
-  if (booking.status === "Cancelled") return <div className="booking-empty"><ClipboardCheck /><b>Trip cancelled</b>
-    <p>Check the booking changes for cancellation details.</p></div>;
-  if (booking.operationsReleased) {
-    return (
-      <div className="operations-board">
-        <div className="release-banner">
-          <Check />
-          <div>
-            <b>{booking.operationsCoordinationMode === "direct" ? `Coordinated by ${booking.operationsCoordinatorName || "Owner or Sales lead"}` : "Operations staff assigned"}</b>
-            <p>
-              Open the trip overview. Add optional service details only when needed.
-            </p>
-          </div>
-        </div>
-        <a className="button primary" href={`/operations/${encodeURIComponent(booking._id)}`}>Open trip details</a>
-        <details><summary>Initial checklist (optional)</summary>{(booking.operationsChecklist || []).map((item: Row) => (
-          <div className="checklist-row" key={item.id}>
-            <span className="task-check">
-              <Check />
-            </span>
-            <div>
-              <b>{item.label}</b>
-              <small>Use optional service details for current confirmation.</small>
-            </div>
-          </div>
-        ))}</details>
-      </div>
-    );
-  }
-  if (s.actor.role !== "owner")
-    return (
-      <div className="booking-empty">
-        <ClipboardCheck />
-        <b>Not released yet</b>
-        <p>{booking.paymentTracking === false ? "The Owner will start the service checklist." : "Owner will release work after invoice and advance review."}</p>
-      </div>
-    );
-  const advanceMet =
-    booking.verifiedPaidMinor >= booking.requiredAdvanceMinor &&
-    (booking.requiredAdvanceMinor > 0 || booking.pricedPackage === true || booking.optionalAdvance === true);
-  const requiresOverride = booking.paymentTracking !== false && !advanceMet;
-  return (
-    <form
-      className="release-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        run("booking-release", {
-          bookingId: booking._id,
-          version: booking.version,
-          coordinationMode: mode,
-          ...(mode === "direct" ? { coordinatorId } : {}),
-          operationsAssigneeIds: mode === "internal" ? selected : [],
-          overrideReason: reason,
-        });
-      }}
-    >
-      <div className={requiresOverride ? "warning-box" : "release-ready"}>
-        {requiresOverride ? <AlertTriangle /> : <ShieldCheck />}
-        <div>
-          <b>
-            {requiresOverride ? "Owner exception required" : advanceMet ? "Advance threshold met" : "Ready for coordination"}
-          </b>
-          <p>
-            {requiresOverride
-              ? "Verified advance is insufficient or zero. Explain why work may start."
-              : "Choose who will receive the service checklist."}
-          </p>
-        </div>
-      </div>
-      <label className="field">
-        <span>Who will coordinate?</span>
-        <select value={mode} onChange={(event) => setMode(event.target.value === "internal" ? "internal" : "direct")}>
-          <option value="direct">Owner or Sales lead</option>
-          <option value="internal" disabled={!staff.length}>Operations staff</option>
-        </select>
-      </label>
-      {mode === "direct" && <label className="field"><span>Coordinator</span><select value={coordinatorId} onChange={event => setCoordinatorId(event.target.value)}>
-        <option value="">Choose coordinator</option>{coordinators.map((person: Row) => <option key={person._id} value={person._id}>{person.name}</option>)}
-      </select><small>The assigned Sales lead can see this trip. The selected coordinator receives its checklist.</small></label>}
-      {mode === "internal" && <div className="staff-checks">
-        {staff.map((person: Row) => (
-          <label key={person._id}>
-            <input
-              type="checkbox"
-              checked={selected.includes(person._id)}
-              onChange={(event) =>
-                setSelected(
-                  event.target.checked
-                    ? [...selected, person._id]
-                    : selected.filter((id) => id !== person._id),
-                )
-              }
-            />{" "}
-            <span>
-              <b>{person.name}</b>
-              <small>Operations</small>
-            </span>
-          </label>
-        ))}
-      </div>}
-      {requiresOverride && (
-        <Field
-          label="Owner release reason"
-          value={reason}
-          set={setReason}
-          area
-          span
-          required
-        />
-      )}
-      <button
-        className="button primary"
-        disabled={
-          busy || (mode === "internal" && !selected.length) || (requiresOverride && reason.trim().length < 3)
-        }
-      >
-        <ClipboardCheck /> Start service checklist
-      </button>
-    </form>
-  );
+function Operations({ s, booking, busy, run }: any) {
+  const coordinators=s.staff.filter((person:Row)=>person.status==="active"&&(person.role==="owner"||(person.role==="sales"&&person._id===booking.salesAssigneeId)));
+  const [coordinatorId,setCoordinatorId]=useState(()=>coordinators.some((person:Row)=>person._id===booking.salesAssigneeId)?booking.salesAssigneeId:coordinators[0]?._id||"");
+  const [reason,setReason]=useState("");
+  if(booking.status==="Trip completed")return <div className="booking-empty"><ClipboardCheck/><b>Trip completed</b><p>{booking.tripCompletionNote||"The trip is recorded as complete."}</p>{booking.operationsReleased&&<Link className="button secondary" href={`/operations/${encodeURIComponent(booking._id)}`}>View trip details</Link>}</div>;
+  if(booking.status==="Cancelled")return <div className="booking-empty"><ClipboardCheck/><b>Trip cancelled</b><p>Check Booking changes for cancellation details.</p></div>;
+  if(booking.operationsReleased)return <div className="operations-board"><div className="release-banner"><Check/><div><b>{booking.operationsCoordinatorName?`Coordinated by ${booking.operationsCoordinatorName}`:"Trip coordination started"}</b><p>Trip details come from the accepted quotation. Update the package through a quotation revision.</p></div></div><Link className="button primary" href={`/operations/${encodeURIComponent(booking._id)}`}>Open trip details</Link></div>;
+  if(s.actor.role!=="owner")return <div className="booking-empty"><ClipboardCheck/><b>Coordinator not chosen yet</b><p>The Owner will choose the Owner or Sales lead to coordinate this trip.</p></div>;
+  const advanceMet=booking.verifiedPaidMinor>=booking.requiredAdvanceMinor&&(booking.requiredAdvanceMinor>0||booking.pricedPackage===true||booking.optionalAdvance===true);
+  const requiresOverride=booking.paymentTracking!==false&&!advanceMet;
+  return <form className="release-form" onSubmit={event=>{event.preventDefault();run("booking-release",{bookingId:booking._id,version:booking.version,coordinationMode:"direct",simpleCoordination:true,coordinatorId,operationsAssigneeIds:[],overrideReason:reason});}}>
+   <p>Choose the Owner or assigned Sales lead. They will receive a task to review the trip plan. No supplier or vehicle setup is needed.</p>
+   <label className="field"><span>Trip coordinator</span><select value={coordinatorId} onChange={event=>setCoordinatorId(event.target.value)}><option value="">Choose Owner or Sales lead</option>{coordinators.map((person:Row)=><option key={person._id} value={person._id}>{person.name} · {person.role==="owner"?"Owner":"Sales"}</option>)}</select></label>
+   {requiresOverride&&<div className="warning-box"><p>Review the advance before starting, or record the Owner’s reason for starting now.</p><Field label="Owner reason" value={reason} set={setReason} area required/></div>}
+   <button className="button primary" disabled={busy||!coordinators.some((person:Row)=>person._id===coordinatorId)||(requiresOverride&&reason.trim().length<3)}><ClipboardCheck/>Start coordination</button>
+  </form>;
 }
 
 function Modal({

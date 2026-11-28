@@ -1,3 +1,5 @@
+> Current workflow update: Owner and Sales are the active workflow. Supplier, vehicle, incident and driver-execution screens are deferred. Use [Simple Trip coordination](simple-trip-coordination.md) for current trip tests; advanced scenarios below retain historical/backend test coverage.
+
 # Updated demo test guide
 
 The reset installs 44 scenarios, with A and B examples for each: 88 fictional customers and 66 bookings. A uses Kerala package data; B uses Bali package data. Existing user accounts, passwords, agency settings and unrelated records are preserved. Demo invoices and receipts save their document data and generate a PDF on download, avoiding duplicate PDF files in MongoDB. Existing real issued documents remain unchanged. No customer messages are sent. These are examples for testing, not real supplier confirmations.

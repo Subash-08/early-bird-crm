@@ -3,12 +3,17 @@ import { useState } from "react";
 import Link from "next/link";
 import { shortIndiaTime } from "@/lib/workspace-time";
 
-export function BookingTripActions({ booking, actor, busy, run }: any) {
+export function BookingTripActions({ booking, actor, busy, run, pendingMinor = 0, openPayments }: any) {
   const [editing, setEditing] = useState(false);
   const [start, setStart] = useState(booking.serviceStart || "");
   const [end, setEnd] = useState(booking.serviceEnd || "");
   const [finishing, setFinishing] = useState(false);
   const [note, setNote] = useState("");
+  const [confirmOutstanding, setConfirmOutstanding] = useState(false);
+  const balance = Math.max(0,Number(booking.outstandingMinor || 0));
+  const awaitingVerification = Math.max(Number(pendingMinor || 0),Number(booking.pendingPaymentMinor || 0));
+  const paymentAttention = booking.paymentTracking !== false && (balance > 0 || awaitingVerification > 0);
+  const money = (amount:number) => new Intl.NumberFormat("en-IN",{style:"currency",currency:booking.currency || "INR"}).format(amount/100);
   const [error, setError] = useState("");
   const terminal = ["Cancelled", "Trip completed"].includes(booking.status) || booking.financialClosed;
   return <section className="booking-trip-actions" id="booking-dates">
@@ -29,13 +34,19 @@ export function BookingTripActions({ booking, actor, busy, run }: any) {
     {booking.status === "Trip completed" && <p role="status"><b>Trip completed</b> · {shortIndiaTime(booking.tripCompletedAt)}{booking.tripCompletionNote && <><br/>{booking.tripCompletionNote}</>}</p>}
     {actor.role === "owner" && !terminal && <div className="simple-complete-trip">
       <h3>Has the trip finished?</h3>
-      <p>You can confirm that the trip happened even if optional service records were not entered. Payments and refunds are reviewed separately.</p>
+      <p>Confirm when the trip has finished. Any unpaid balance or refund work stays open.</p>
       <button type="button" className="button primary" disabled={busy} onClick={() => setFinishing(!finishing)}>{finishing ? "Cancel completion" : "Mark trip completed"}</button>
-      {finishing && <div><label>Completion note<textarea value={note} onChange={e => setNote(e.target.value)} placeholder="Confirm the trip finished and mention any details handled outside the CRM."/></label>
-        <button type="button" className="button primary" disabled={busy || note.trim().length < 3} onClick={async () => {
+      {finishing && <div>
+        {paymentAttention && <section className="warning-box"><b>Customer payments need attention</b>
+          <p>Balance due: {money(balance)}. Awaiting verification: {money(awaitingVerification)}.</p>
+          {openPayments ? <button type="button" className="button secondary" onClick={openPayments}>Open payments</button> : <Link className="button secondary" href={`/bookings/${encodeURIComponent(booking._id)}`}>Open booking payments</Link>}
+          <label className="completion-payment-check"><input type="checkbox" checked={confirmOutstanding} onChange={event=>setConfirmOutstanding(event.target.checked)}/>The trip has finished. Keep the remaining payment work open.</label>
+        </section>}
+        <label>Completion note<textarea value={note} onChange={e => setNote(e.target.value)} placeholder="Confirm the trip finished and mention any details handled outside the CRM."/></label>
+        <button type="button" className="button primary" disabled={busy || note.trim().length < 3 || (paymentAttention && !confirmOutstanding)} onClick={async () => {
           setError("");
           if (!window.confirm("Confirm that this trip has finished?")) return;
-          if (!await run("trip-complete", {bookingId:booking._id,version:booking.version,manual:true,note},false)) setError("Could not mark the trip complete. Check the message above.");
+          if (!await run("trip-complete", {bookingId:booking._id,version:booking.version,manual:true,note,confirmOutstanding},false)) setError("Could not mark the trip complete. Check the message above.");
         }}>Confirm trip completed</button>
       </div>}
     </div>}

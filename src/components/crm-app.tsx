@@ -92,6 +92,8 @@ type Snap = {
   recordId?: string;
   overview?: Awaited<ReturnType<typeof workspaceOverview>>;
   scope?: string;
+  listSummary?: Record<string,number>;
+  acceptedBookingCount?: number;
   pagination?: { page: number; pageSize: number; total: number; totalPages: number };
   limited?: boolean;
 };
@@ -515,7 +517,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
               and filters to narrow the list.
             </div>
           )}
-          {recordId && <button type="button" className="button secondary workspace-record-back" onClick={() => view === "settlements" ? openView("bookings", recordId) : openView(view)}><ChevronLeft /> Back to {view === "operations" && role === "operations" ? "my trips" : view === "settlements" ? "booking" : view}</button>}
+          {recordId && <button type="button" className="button secondary workspace-record-back" onClick={() => view === "settlements" ? openView("bookings", recordId) : openView(view)}><ChevronLeft /> Back to {view === "operations" ? (role === "operations" ? "my trips" : "trip coordination") : view === "settlements" ? "booking" : view}</button>}
           {recordMissing && <section className="panel workspace-record-empty">
             <h2>{view === "tasks" ? "Task" : view === "operations" ? "Trip" : "Booking"} unavailable</h2>
             <p>This record may have moved, been removed, or been reassigned.</p>
