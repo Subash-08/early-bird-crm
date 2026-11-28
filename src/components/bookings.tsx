@@ -1,6 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { bookingStatusLabel } from "@/lib/booking-status-label";
+import { useRouter } from "next/navigation";
+import { BookingTripActions } from "./booking-trip-actions";
+import { AgreedTripDetails } from "./agreed-trip-details";
 import { InvoiceDocumentEditor } from "./invoice-document-editor";
 import { useEffect, useState } from "react";
 import {
@@ -55,8 +59,8 @@ export function Bookings({
   recordId?: string;
   back?: () => void;
 }) {
-  const [selectedId, setSelectedId] = useState(recordId);
-  const selected = s.bookings.find((booking: Row) => booking._id === selectedId);
+  const router = useRouter();
+  const selected = s.bookings.find((booking: Row) => booking._id === recordId);
   const [busy, setBusy] = useState(false);
   const converted = new Set(s.bookings.map((booking: Row) => booking.quoteId));
   const accepted =
@@ -72,12 +76,13 @@ export function Bookings({
       .toLowerCase()
       .includes(q.toLowerCase()),
   );
-  async function run(action: string, data: any, close = true) {
+  async function run(action: string, data: any) {
     setBusy(true);
     try {
-      await api(action, data);
-      if (close && !recordId) setSelectedId("");
-      await reload();
+      const result = await api(action, data);
+      if (action === "booking-create" && typeof result === "string") {
+        router.push(`/bookings/${encodeURIComponent(result)}`);
+      } else await reload();
       return true;
     } catch (error) {
       fail((error as Error).message);
@@ -98,9 +103,9 @@ export function Bookings({
       <div className="booking-hero">
         <div>
           <p className="eyebrow">Booking desk</p>
-          <h2>Accepted trips and handoff</h2>
+          <h2>Accepted trips</h2>
           <p>
-            Review the accepted option, confirm travellers and dates, or start the service checklist.
+            Open a booking to confirm dates, edit its invoice, record customer payments or manage the trip.
           </p>
         </div>
         <span className="booking-lock">
@@ -114,7 +119,7 @@ export function Bookings({
               {accepted.length} accepted quotation
               {accepted.length === 1 ? " is" : "s are"} ready
             </b>
-            <p>Create each booking once from its frozen accepted option.</p>
+            <p>Create a booking from the accepted package. Repeated clicks will not create another booking.</p>
           </div>
           <div>
             {accepted.map((quote: Row) => (
@@ -123,7 +128,7 @@ export function Bookings({
                 disabled={busy}
                 key={quote._id}
                 onClick={() =>
-                  run("booking-create", { quoteId: quote._id }, false)
+                  run("booking-create", { quoteId: quote._id })
                 }
               >
                 <Plus /> Create {quote.quoteNumber}
@@ -132,6 +137,7 @@ export function Bookings({
           </div>
         </section>
       )}
+      <p className="form-help">Counts below refer to the bookings on this page.</p>
       <div className="quote-metrics">
         {rows.some((row: Row) => row.paymentTracking !== false) && <><Metric
           label="Awaiting advance"
@@ -148,7 +154,7 @@ export function Bookings({
           }
         /></>}
         <Metric
-          label="Ready to release"
+          label="Ready to coordinate"
           value={
             rows.filter(
               (row: Row) => ["Ready for coordination", "Ready for operations release"].includes(row.status),
@@ -156,17 +162,14 @@ export function Bookings({
           }
         />
         <Metric
-          label="With operations"
-          value={rows.filter((row: Row) => row.operationsReleased).length}
+          label="Coordination started"
+          value={rows.filter((row: Row) => row.operationsReleased && !["Cancelled", "Trip completed"].includes(row.status)).length}
         />
       </div>
       <section className="panel booking-list">
         {rows.map((booking: Row) => (
-          <button
-            className="booking-card"
-            key={booking._id}
-            onClick={() => setSelectedId(booking._id)}
-          >
+          <Link className="booking-card" key={booking._id}
+            href={`/bookings/${encodeURIComponent(booking._id)}`} prefetch={false}>
             <span className="booking-icon">
               <ClipboardCheck />
             </span>
@@ -179,7 +182,7 @@ export function Bookings({
             </div>
             <Status value={booking.status} />
             <ArrowRight />
-          </button>
+          </Link>
         ))}
         {!rows.length && (
           <div className="booking-empty">
@@ -189,16 +192,7 @@ export function Bookings({
           </div>
         )}
       </section>
-      {selected && (
-        <BookingDetail
-          key={selected._id}
-          s={s}
-          booking={selected}
-          busy={busy}
-          close={() => setSelectedId("")}
-          run={run}
-        />
-      )}
+
     </>
   );
 }
@@ -216,13 +210,20 @@ function Status({ value }: { value: string }) {
     <span
       className={`badge ${String(value).toLowerCase().replaceAll(" ", "-")}`}
     >
-      {value}
+      {bookingStatusLabel(value)}
     </span>
   );
 }
 
 function BookingDetail({ s, booking, busy, close, run, standalone = false }: any) {
   const [tab, setTab] = useState<"summary" | "people" | "invoice" | "payments" | "operations">("summary");
+  const [invoiceDirty, setInvoiceDirty] = useState(false);
+  const changeTab = (next: typeof tab) => {
+    if (next === tab) return;
+    if (invoiceDirty && !window.confirm("Discard unsaved invoice edits and switch tabs?")) return;
+    setInvoiceDirty(false);
+    setTab(next);
+  };
   const canViewFinance = s.actor.role !== "operations";
   const owner = s.actor.role === "owner";
   const payments = s.payments.filter((payment: Row) => payment.bookingId === booking._id);
@@ -290,14 +291,14 @@ function BookingDetail({ s, booking, busy, close, run, standalone = false }: any
     </dl>
     <nav className="booking-tabs" aria-label="Booking sections">
       {tabs.map(({ key, label, icon: Icon }) => <button type="button" key={key} className={tab === key ? "active" : ""}
-        aria-current={tab === key ? "true" : undefined} onClick={() => setTab(key)}><Icon /> {label}</button>)}
+        aria-current={tab === key ? "true" : undefined} onClick={() => changeTab(key)}><Icon /> {label}</button>)}
     </nav>
     {tab === "summary" && <div className="booking-summary">
       <div className="booking-next-action">
         <div><b>Next step</b>
           <p>{canViewFinance ? next.detail : "Check the services assigned for this trip."}</p></div>
         {canViewFinance && next.href ? <Link className="button primary" href={next.href}>{next.label} <ArrowRight /></Link>
-          : <button type="button" className="button primary" onClick={() => setTab(canViewFinance ? next.tab || "operations" : "operations")}>
+          : <button type="button" className="button primary" onClick={() => changeTab(canViewFinance ? next.tab || "operations" : "operations")}>
             {canViewFinance ? next.label : "Open trip tab"} <ArrowRight />
           </button>}
       </div>
@@ -309,6 +310,7 @@ function BookingDetail({ s, booking, busy, close, run, standalone = false }: any
           : booking.travellers?.find((person: Row) => person.lead)?.name || "Needs details"}</b></div>
       </section>
       {canViewFinance && <>
+        <BookingTripActions key={booking.version} booking={booking} actor={s.actor} busy={busy} run={run} />
         {booking.paymentTracking !== false && <BookingMoney booking={booking} pendingMinor={pendingMinor} />}
         {owner && booking.paymentTracking === false && !booking.financialClosed && booking.status !== "Cancelled" &&
           <button type="button" className="button secondary" disabled={busy} onClick={() => {
@@ -325,9 +327,10 @@ function BookingDetail({ s, booking, busy, close, run, standalone = false }: any
     {tab === "people" && <People key={booking.version} s={s} booking={booking} busy={busy} run={run} />}
     {tab === "invoice" && canViewFinance &&
       <InvoiceEditor key={`${booking.version}:${invoice?._id}:${invoice?.version}`} s={s} booking={booking} invoice={invoice}
-        busy={busy} run={run} openPeople={() => setTab("people")} />}
+        busy={busy} run={run} onDirtyChange={setInvoiceDirty} openPeople={() => changeTab("people")} />}
     {tab === "payments" && canViewFinance && booking.paymentTracking !== false &&
       <Payments s={s} booking={booking} rows={payments} pendingMinor={pendingMinor} busy={busy} run={run} />}
+    {tab === "operations" && <><AgreedTripDetails booking={booking} /><BookingTripActions key={booking.version} booking={booking} actor={s.actor} busy={busy} run={run}/></>}
     {tab === "operations" && <Operations s={s} booking={booking} staff={operations} busy={busy} run={run} />}
   </>;
   return standalone ? <section className="panel booking-record-page" aria-label={title}>
@@ -624,7 +627,7 @@ function People({ s, booking, busy, run }: any) {
   );
 }
 
-function InvoiceEditor({ s, booking, invoice, busy, run, openPeople }: any) {
+function InvoiceEditor({ s, booking, invoice, busy, run, openPeople, onDirtyChange }: any) {
   const normalize = (line: Row) => line.kind ? {
     id: line.id || crypto.randomUUID(), kind: line.kind, hsnCode: line.hsnCode || "",
     description: line.description || "", quantity: line.quantityNumber ?? line.quantity ?? 1,
@@ -647,13 +650,32 @@ function InvoiceEditor({ s, booking, invoice, busy, run, openPeople }: any) {
   const [data, setData] = useState(saved);
   const [voidReason, setVoidReason] = useState("");
   const dirty = JSON.stringify(data) !== JSON.stringify(saved);
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => {
+    if (!dirty) return;
+    const unload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    const leave = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const navigation = target?.closest('a[href], .sidebar button, nav[aria-label="Primary mobile navigation"] button');
+      if (!navigation || navigation.hasAttribute("download") || navigation.getAttribute("target") === "_blank") return;
+      if (!window.confirm("Discard unsaved invoice edits and leave this page?")) {
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener("beforeunload", unload);
+    document.addEventListener("click", leave, true);
+    return () => { window.removeEventListener("beforeunload", unload); document.removeEventListener("click", leave, true); };
+  }, [dirty]);
   const canIssue = Boolean(booking.payer?.name && !booking.packageChangePending && !booking.openBookingChange &&
     !booking.financialClosed && booking.status !== "Cancelled");
   const updateLine = (index: number, patch: any) => setData({ ...data, lines: data.lines.map((line: any, item: number) => item === index ? { ...line, ...patch } : line) });
   let totals: any = null;
   let calculationError = "";
   try { totals = calculateInvoice(data.lines, data.taxMode as any, data.tcsRate, s.invoiceTemplate?.roundTaxToRupee ?? true); }
-  catch (error) { calculationError = (error as Error).message; }
+  catch (error) { calculationError = error && typeof error === "object" && "issues" in error ? "Complete each row description and enter a valid quantity, price and tax rate." : (error as Error).message; }
   if (!invoice) return <div className="booking-empty"><ReceiptText /><b>Invoice draft is missing</b><p>Refresh the booking or contact the Owner.</p></div>;
   if (invoice.status === "Issued") {
     const canVoid = s.actor.role === "owner" && booking.status !== "Cancelled" && !booking.financialClosed &&
@@ -698,13 +720,53 @@ function InvoiceEditor({ s, booking, invoice, busy, run, openPeople }: any) {
         lines: data.lines.map((line: any) => ({ ...line, quantity: String(line.quantity), unitPrice: String(line.unitPrice), gstRate: Number(line.gstRate) })),
       }, false);
     }}>
-      <InvoiceDocumentEditor template={s.invoiceTemplate} booking={booking} data={data} setData={setData} updateLine={updateLine} totals={totals} calculationError={calculationError} busy={busy} />
+      <div className="invoice-edit-status" role="status"><div><b>{dirty ? "Unsaved invoice edits" : "Saved invoice draft"}</b><p>{dirty ? "Save to keep your work, or cancel to restore the saved invoice." : "Change the fields below. The preview updates as you type."}</p></div>
+        {dirty && <button type="button" className="button secondary" disabled={busy} onClick={() => { if(window.confirm("Cancel edits and restore the saved invoice?"))setData(saved); }}>Cancel edits</button>}
+      </div>
+      <div className="invoice-edit-preview-layout">
+        <section className="invoice-simple-inputs">
+          <h3>Edit invoice</h3><p>Changes appear immediately in the preview.</p>
+          <Field label="Bill to" value={data.payer.name} set={(value: string) => setData({...data, payer:{...data.payer,name:value}})} required />
+          <Field label="Billing address" value={data.payer.billingAddress} set={(value: string) => setData({...data,payer:{...data.payer,billingAddress:value}})} area />
+          <Field label="Phone" value={data.payer.phone} set={(value: string) => setData({...data,payer:{...data.payer,phone:value}})} />
+          <Field label="Buyer GSTIN (optional)" value={data.payer.taxId} set={(value: string) => setData({...data,payer:{...data.payer,taxId:value}})} />
+          {data.lines.map((line: any,index: number) => <section className="invoice-edit-line" key={line.id}>
+            <div className="section-title"><b>Row {index+1}</b><button type="button" className="button secondary" disabled={data.lines.length === 1} onClick={() => setData({...data,lines:data.lines.filter((_:any,i:number)=>i!==index)})}>Remove</button></div>
+            <Select label="Row type" value={line.kind} set={(value:string)=>updateLine(index,{kind:value})} options={["Charge","Note"]}/>
+            <Field label="Description" value={line.description} set={(value:string)=>updateLine(index,{description:value})} area required />
+            {line.kind === "Charge" && <>
+              <Field label="HSN/SAC" value={line.hsnCode} set={(value:string)=>updateLine(index,{hsnCode:value})}/>
+              <div className="form-grid two">
+                <Field label="Quantity" type="number" value={line.quantity} set={(value:string)=>updateLine(index,{quantity:value})}/>
+                <Field label="Unit price" type="number" value={line.unitPrice} set={(value:string)=>updateLine(index,{unitPrice:value})}/>
+                {data.taxMode !== "No GST" && <Field label="GST %" type="number" value={line.gstRate} set={(value:string)=>updateLine(index,{gstRate:Number(value)})}/>}
+              </div>
+              <p>Row amount {money(totals?.lines[index]?.taxableMinor || 0,booking.currency)}</p>
+            </>}
+          </section>)}
+          <div className="booking-record-links">{["Charge","Note"].map(kind=><button key={kind} type="button" className="button secondary" onClick={()=>setData({...data,lines:[...data.lines,{id:crypto.randomUUID(),kind,description:"",hsnCode:kind==="Charge"?"998552":"",quantity:kind==="Charge"?1:0,unitPrice:0,gstRate:0}]})}>Add {kind.toLowerCase()}</button>)}</div>
+          <details className="invoice-tax-settings"><summary>Tax, delivery and print settings</summary>
+            <Select label="Tax method" value={data.taxMode} set={(value:string)=>setData({...data,taxMode:value})} options={["No GST","CGST + SGST","IGST"]}/>
+            <Field label="TCS %" type="number" value={data.tcsRate} set={(value:string)=>setData({...data,tcsRate:Number(value)})}/>
+            <Field label="Place of supply" value={data.placeOfSupply} set={(value:string)=>setData({...data,placeOfSupply:value})}/>
+            <Field label="Buyer state code" value={data.buyerStateCode} set={(value:string)=>setData({...data,buyerStateCode:value})}/>
+            <Field label="Delivery address (optional)" area value={data.payer.deliveryAddress} set={(value:string)=>setData({...data,payer:{...data.payer,deliveryAddress:value}})}/>
+            <Field label="Due date" type="date" value={data.dueDate} set={(value:string)=>setData({...data,dueDate:value})}/>
+            <Field label="Print-copy labels" value={data.copyLabels} set={(value:string)=>setData({...data,copyLabels:value})}/>
+          </details>
+        </section>
+        <section className="invoice-preview-column"><h3>Live invoice preview</h3>
+          <InvoiceDocumentEditor preview template={s.invoiceTemplate} booking={booking} data={data} setData={setData} updateLine={updateLine} totals={totals} calculationError={calculationError} busy={busy}/>
+        </section>
+      </div>
       {(booking.packageChangePending || booking.openBookingChange) && <p role="status">Resolve the open booking or package change before issuing this invoice.</p>}
       {totals && totals.grandTotalMinor !== booking.totalMinor && <div className="warning-box"><b>Total does not match booking</b>
-        <p>Difference {money(Math.abs(totals.grandTotalMinor - booking.totalMinor), booking.currency)}. Match the agreed total of {money(booking.totalMinor, booking.currency)}, or apply the agreed package change first.</p></div>}
+        <p>Agreed booking {money(booking.totalMinor,booking.currency)} · Invoice draft {money(totals.grandTotalMinor,booking.currency)} · Difference {money(Math.abs(totals.grandTotalMinor-booking.totalMinor),booking.currency)}.</p>
+        <p>For a different agreed price, revise the quotation before invoice issue. After invoice issue or coordination starts, apply a booking change first. Editing descriptions or splitting charge rows can keep the same total.</p>
+        <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}`}>Change agreed booking amount</Link></div>}
       <div className="invoice-editor-foot">
         <div className="booking-record-links">
-          <button className="button secondary" disabled={busy || !dirty || !totals || totals.grandTotalMinor !== booking.totalMinor}><Check /> Save invoice draft</button>
+          <button className="button secondary" disabled={busy || !dirty || !totals}><Check /> Save invoice draft</button>
           {dirty ? <button type="button" className="button secondary" disabled>Preview PDF</button>
             : <a className="button secondary" href={`/api/documents/finance/${encodeURIComponent(booking._id)}?draft=1`} target="_blank" rel="noreferrer"><FileText /> Preview PDF</a>}
           <button type="button" className="button primary" disabled={dirty || busy || !canIssue || totals?.grandTotalMinor !== booking.totalMinor}
@@ -714,7 +776,7 @@ function InvoiceEditor({ s, booking, invoice, busy, run, openPeople }: any) {
               }
             }}><FileCheck2 /> Issue invoice</button>
         </div>
-        <small role="status">{dirty ? "Unsaved changes. Save the draft before previewing or issuing." :
+        <small role="status">{dirty ? "Unsaved changes. Save the draft before PDF preview or issue." :
           !data.payer.name ? "Add billing details before issuing." : "Saved draft"}</small>
       </div>
     </form>
@@ -857,7 +919,7 @@ function PaymentForm({ booking, busy, submit }: any) {
         options={["Bank transfer", "UPI", "Card", "Cash", "Cheque", "Other"]}
       />
       <Field
-        label="Transaction reference"
+        label="Transaction reference (optional)"
         value={data.reference}
         set={(value: string) => setData({ ...data, reference: value })}
       />
@@ -1038,10 +1100,15 @@ function AdvanceAmend({ booking, busy, submit }: any) {
 
 function Operations({ s, booking, staff, busy, run }: any) {
   const [mode, setMode] = useState<"direct" | "internal">("direct");
+  const coordinators = s.staff.filter((person: Row) => person.status === "active" &&
+    (person.role === "owner" || person._id === booking.salesAssigneeId));
+  const [coordinatorId, setCoordinatorId] = useState(booking.salesAssigneeId || s.actor.id);
   const [selected, setSelected] = useState<string[]>(
     booking.operationsAssigneeIds || [],
   );
   const [reason, setReason] = useState("");
+  if (booking.status === "Trip completed") return <div className="booking-empty"><ClipboardCheck /><b>Trip completed</b><p>{booking.tripCompletionNote || "The trip is recorded as complete."}</p>
+    {booking.operationsReleased && <Link className="button secondary" href={`/operations/${encodeURIComponent(booking._id)}`}>View trip records</Link>}</div>;
   if (booking.status === "Cancelled") return <div className="booking-empty"><ClipboardCheck /><b>Trip cancelled</b>
     <p>Check the booking changes for cancellation details.</p></div>;
   if (booking.operationsReleased) {
@@ -1050,25 +1117,24 @@ function Operations({ s, booking, staff, busy, run }: any) {
         <div className="release-banner">
           <Check />
           <div>
-            <b>{booking.operationsCoordinationMode === "direct" ? "Agency coordination started" : "Operations released"}</b>
+            <b>{booking.operationsCoordinationMode === "direct" ? `Coordinated by ${booking.operationsCoordinatorName || "Owner or Sales lead"}` : "Operations staff assigned"}</b>
             <p>
-              Inventory is still pending until each supplier/service is actually
-              confirmed.
+              Open the trip overview. Add optional service details only when needed.
             </p>
           </div>
         </div>
         <a className="button primary" href={`/operations/${encodeURIComponent(booking._id)}`}>Open trip details</a>
-        {(booking.operationsChecklist || []).map((item: Row) => (
+        <details><summary>Initial checklist (optional)</summary>{(booking.operationsChecklist || []).map((item: Row) => (
           <div className="checklist-row" key={item.id}>
             <span className="task-check">
               <Check />
             </span>
             <div>
               <b>{item.label}</b>
-              <small>{item.status} · Confirmation not assumed</small>
+              <small>Use optional service details for current confirmation.</small>
             </div>
           </div>
-        ))}
+        ))}</details>
       </div>
     );
   }
@@ -1093,6 +1159,7 @@ function Operations({ s, booking, staff, busy, run }: any) {
           bookingId: booking._id,
           version: booking.version,
           coordinationMode: mode,
+          ...(mode === "direct" ? { coordinatorId } : {}),
           operationsAssigneeIds: mode === "internal" ? selected : [],
           overrideReason: reason,
         });
@@ -1118,7 +1185,9 @@ function Operations({ s, booking, staff, busy, run }: any) {
           <option value="internal" disabled={!staff.length}>Operations staff</option>
         </select>
       </label>
-      {mode === "direct" && <p>The active booking lead receives the checklist. The Owner receives it if the lead is unavailable.</p>}
+      {mode === "direct" && <label className="field"><span>Coordinator</span><select value={coordinatorId} onChange={event => setCoordinatorId(event.target.value)}>
+        <option value="">Choose coordinator</option>{coordinators.map((person: Row) => <option key={person._id} value={person._id}>{person.name}</option>)}
+      </select><small>The assigned Sales lead can see this trip. The selected coordinator receives its checklist.</small></label>}
       {mode === "internal" && <div className="staff-checks">
         {staff.map((person: Row) => (
           <label key={person._id}>
@@ -1210,6 +1279,7 @@ function Field({
         <input
           value={value ?? ""}
           onChange={(event) => set(event.target.value)}
+          step={props.type === "number" ? "any" : undefined}
           {...props}
         />
       )}

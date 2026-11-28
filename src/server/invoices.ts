@@ -127,10 +127,6 @@ export async function saveInvoiceDraft(a: Actor, input: unknown) {
       draft.tcsRate,
       template.roundTaxToRupee,
     );
-    if (totals.grandTotalMinor !== Number(booking.totalMinor))
-      throw new Error(
-        `Invoice total must match the accepted booking value. Current difference is ${Math.abs(totals.grandTotalMinor - Number(booking.totalMinor)) / 100}.`,
-      );
     if (draft.taxMode !== "No GST" && !draft.placeOfSupply)
       throw new Error("Add the place of supply for a GST invoice.");
     const result = await (

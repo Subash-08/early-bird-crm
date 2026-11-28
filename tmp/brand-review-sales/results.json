@@ -1,0 +1,266 @@
+{
+  "checks": [
+    {
+      "section": "dashboard",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [],
+      "sidebarVisible": false
+    },
+    {
+      "section": "enquiries",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [
+        {
+          "tag": "BUTTON",
+          "cls": "table-row",
+          "right": 843
+        },
+        {
+          "tag": "SPAN",
+          "cls": "",
+          "right": 458
+        },
+        {
+          "tag": "SPAN",
+          "cls": "badge accepted",
+          "right": 413
+        },
+        {
+          "tag": "SPAN",
+          "cls": "",
+          "right": 634
+        },
+        {
+          "tag": "SPAN",
+          "cls": "",
+          "right": 783
+        },
+        {
+          "tag": "svg",
+          "cls": {},
+          "right": 819
+        },
+        {
+          "tag": "path",
+          "cls": {},
+          "right": 815
+        },
+        {
+          "tag": "path",
+          "cls": {},
+          "right": 815
+        }
+      ],
+      "sidebarVisible": false
+    },
+    {
+      "section": "customers",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [],
+      "sidebarVisible": false
+    },
+    {
+      "section": "quotations",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [
+        {
+          "tag": "SPAN",
+          "cls": "",
+          "right": 532
+        },
+        {
+          "tag": "SPAN",
+          "cls": "badge expired",
+          "right": 469
+        },
+        {
+          "tag": "SPAN",
+          "cls": "",
+          "right": 656
+        },
+        {
+          "tag": "SPAN",
+          "cls": "badge ready",
+          "right": 594
+        },
+        {
+          "tag": "SPAN",
+          "cls": "",
+          "right": 787
+        },
+        {
+          "tag": "svg",
+          "cls": {},
+          "right": 822
+        },
+        {
+          "tag": "path",
+          "cls": {},
+          "right": 818
+        },
+        {
+          "tag": "path",
+          "cls": {},
+          "right": 818
+        }
+      ],
+      "sidebarVisible": false
+    },
+    {
+      "section": "bookings",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [],
+      "sidebarVisible": false
+    },
+    {
+      "section": "operations",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [
+        {
+          "tag": "BUTTON",
+          "cls": "",
+          "right": 494
+        },
+        {
+          "tag": "svg",
+          "cls": {},
+          "right": 412
+        },
+        {
+          "tag": "path",
+          "cls": {},
+          "right": 411
+        },
+        {
+          "tag": "path",
+          "cls": {},
+          "right": 403
+        },
+        {
+          "tag": "path",
+          "cls": {},
+          "right": 403
+        }
+      ],
+      "sidebarVisible": false
+    },
+    {
+      "section": "settlements",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [],
+      "sidebarVisible": false
+    },
+    {
+      "section": "payments",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [],
+      "sidebarVisible": false
+    },
+    {
+      "section": "tasks",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [
+        {
+          "tag": "SMALL",
+          "cls": "",
+          "right": 670
+        },
+        {
+          "tag": "DIV",
+          "cls": "other ",
+          "right": 430
+        },
+        {
+          "tag": "DIV",
+          "cls": "other ",
+          "right": 530
+        },
+        {
+          "tag": "SPAN",
+          "cls": "",
+          "right": 462
+        },
+        {
+          "tag": "DIV",
+          "cls": "other ",
+          "right": 630
+        },
+        {
+          "tag": "SPAN",
+          "cls": "",
+          "right": 562
+        },
+        {
+          "tag": "DIV",
+          "cls": "other ",
+          "right": 730
+        },
+        {
+          "tag": "SPAN",
+          "cls": "",
+          "right": 662
+        }
+      ],
+      "sidebarVisible": false
+    },
+    {
+      "section": "attendance",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [
+        {
+          "tag": "IMG",
+          "cls": "",
+          "right": 582
+        },
+        {
+          "tag": "IMG",
+          "cls": "",
+          "right": 582
+        }
+      ],
+      "sidebarVisible": false
+    },
+    {
+      "section": "notifications",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [],
+      "sidebarVisible": false
+    },
+    {
+      "section": "reports",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [],
+      "sidebarVisible": false
+    },
+    {
+      "section": "invoice-detail",
+      "width": 390,
+      "overflow": false
+    }
+  ],
+  "errors": []
+}

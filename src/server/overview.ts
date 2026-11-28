@@ -6,7 +6,7 @@ import { acceptedQuotesWithoutBooking } from "./accepted-quote-queue";
 
 const activeTask = ["To do", "In progress", "Waiting"];
 const activeEnquiry = ["New", "Contacting", "Gathering details", "Quote requested", "Quote sent", "On hold"];
-const activeQuote = ["Requested", "Draft", "Needs information", "Changes requested", "Approved", "Sent"];
+const activeQuote = ["Requested", "Draft", "Needs information", "Changes requested", "Approved", "Sent", "On hold"];
 const activeBooking = { $nin: ["Cancelled", "Trip completed"] };
 const queueSize = 5;
 

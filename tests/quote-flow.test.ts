@@ -109,6 +109,25 @@ afterAll(async () => {
 }, 30000);
 
 describe("quotation workflow integration", () => {
+  it("adds the held-package demo once and preserves later edits", async () => {
+    const { seedHeldPackage } = await import("../scripts/demo-held-package");
+    const customers = await dbmod.collection("customers");
+    await customers.updateOne({ _id: "demo:customer:aditi", org: owner.org }, {
+      $setOnInsert: { version: 1, demoSeed: true, name: "Sample Aditi" },
+    }, { upsert: true });
+    const staff = await dbmod.collection("staff");
+    const args = [owner.org, await staff.findOne({_id:sales.id}), await staff.findOne({_id:owner.id})] as const;
+    await seedHeldPackage(...args);
+    const id = `demo:${owner.org}:simple-hold`;
+    const quotes = await dbmod.collection("quotes");
+    await quotes.updateOne({ _id: id }, { $set: { decisionReason: "Edited by tester" } });
+    await seedHeldPackage(...args);
+    expect(await quotes.countDocuments({ _id: id })).toBe(1);
+    expect(await quotes.findOne({ _id: id })).toMatchObject({ status: "On hold", decisionReason: "Edited by tester" });
+    expect(await (await dbmod.collection("tasks")).countDocuments({quoteId:id})).toBe(1);
+    await customers.deleteOne({ _id: "demo:customer:aditi", org: owner.org });
+  });
+
   it("allows a teammate to draft but never overwrite internal fields or approve", async () => {
     const team = { ...sales, id: "sales-team" };
     const stranger = { ...sales, id: "sales-stranger" };
@@ -412,7 +431,19 @@ describe("quotation workflow integration", () => {
     expect(await bookings.convertAcceptedQuote(sales,{quoteId:versionId})).toBe(bookingId);
     expect(await (await dbmod.collection("bookingAgreementHistory")).countDocuments({bookingId})).toBe(1);
     await bookings.issueInvoice(owner,{bookingId,bookingVersion:updated.version});
-    await expect(quote.reviseQuote(owner,{quoteId:versionId,reason:"Another change"})).rejects.toThrow("Booking changes");
+    const issued = await invoices.findOne({ bookingId, status: "Issued" });
+    const revisedId = await quote.reviseQuote(owner,{quoteId:versionId,reason:"Clarify the hotel arrival instructions"});
+    let revision = await quotes.findOne({ _id: revisedId });
+    await quote.saveQuote(owner, { ...revision.content, summary: "Updated arrival instructions" }, revisedId, revision.version);
+    revision = await quotes.findOne({ _id: revisedId });
+    await quote.approveQuote(owner, { quoteId: revisedId, version: revision.version });
+    revision = await quotes.findOne({ _id: revisedId });
+    await quote.shareQuote(sales, { quoteId: revisedId, version: revision.version, channel: "Printed", sharedAt: new Date().toISOString(), followUpAt: "" });
+    revision = await quotes.findOne({ _id: revisedId });
+    await quote.decideQuote(sales, { quoteId: revisedId, version: revision.version, decision: "Accepted", decidedAt: new Date().toISOString(), channel: "Phone", reference: "Customer confirms instructions" });
+    expect(await invoices.findOne({ _id: issued._id })).toMatchObject({ status: "Issued", documentId: issued.documentId, invoiceNumber: issued.invoiceNumber });
+    expect(await rows.findOne({ _id: bookingId })).toMatchObject({ quoteId: revisedId, verifiedPaidMinor: 500000, totalMinor: 4500000 });
+    expect(await bookings.convertAcceptedQuote(sales, { quoteId: revisedId })).toBe(bookingId);
     expect(await (await dbmod.collection("payments")).countDocuments({bookingId,invoiceId:prefix+":invoice"})).toBe(2);
   },60000);
 
@@ -436,6 +467,10 @@ describe("quotation workflow integration", () => {
     expect(row.status).toBe("Approved");
     await quote.shareQuote(sales,{quoteId,version:row.version,channel:"Printed",sharedAt:new Date().toISOString(),followUpAt:""});
     row = await quotes.findOne({_id:quoteId});
+    await quote.decideQuote(sales,{quoteId,version:row.version,decision:"On hold",decidedAt:new Date().toISOString(),channel:"Phone",reason:"Customer needs time"});
+    row = await quotes.findOne({_id:quoteId});
+    expect(row.status).toBe("On hold");
+    expect(await (await dbmod.collection("tasks")).findOne({_id:`quote:hold:${quoteId}`})).toMatchObject({status:"To do"});
     await expect(quote.decideQuote(sales,{quoteId,version:row.version,decision:"Accepted",decidedAt:new Date().toISOString(),channel:"Phone",reference:"Demo"}))
       .rejects.toThrow("Add and share a price");
     await quote.decideQuote(sales,{quoteId,version:row.version,decision:"Changes requested",decidedAt:new Date().toISOString(),channel:"Phone",reason:"Confirm travel dates"});

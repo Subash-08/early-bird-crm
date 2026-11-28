@@ -44,6 +44,7 @@ import {
   releaseOperations,
   reversePayment,
   saveBookingDetails,
+  saveConfirmedBookingDates,
   submitPayment,
   voidInvoice,
 } from "@/server/bookings";
@@ -145,7 +146,7 @@ export async function GET(req: Request) {
     const requestedScope = url.searchParams.get("scope") || "dashboard";
     const scopes = new Set<WorkspaceScope>([
       "all", "shell", "dashboard", "enquiries", "customers", "quotations", "bookings",
-      "operations", "settlements", "tasks", "notifications", "reports", "imports",
+      "operations", "settlements", "payments", "tasks", "notifications", "reports", "imports",
       "invoice-settings", "staff", "attendance",
     ]);
     if (!scopes.has(requestedScope as WorkspaceScope))
@@ -278,6 +279,9 @@ export async function POST(req: Request) {
         break;
       case "booking-create":
         result = await convertAcceptedQuote(a, body.data);
+        break;
+      case "booking-dates":
+        result = await saveConfirmedBookingDates(a, body.data);
         break;
       case "booking-save":
         result = await saveBookingDetails(a, body.data);

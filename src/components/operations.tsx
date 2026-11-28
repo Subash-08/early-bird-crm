@@ -1,4 +1,8 @@
 "use client";
+import Link from "next/link";
+import { bookingStatusLabel } from "@/lib/booking-status-label";
+import { BookingTripActions } from "./booking-trip-actions";
+import { AgreedTripDetails } from "./agreed-trip-details";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -189,9 +193,9 @@ export function Operations({
                   </small>
                 </div>
                 <span className="badge">
-                  {confirmed}/{arrangements.length} confirmed
+                  {arrangements.length ? confirmed + "/" + arrangements.length + " optional services confirmed" : "No optional services recorded"}
                 </span>
-                <strong>{booking.status}</strong>
+                <strong>{bookingStatusLabel(booking.status)}</strong>
                 <ArrowRight />
               </button>
             );
@@ -655,8 +659,8 @@ function BookingOperations({ s, booking, busy, run: submit, close }: any) {
     (x: Row) => x.role === "operations" && x.status === "active",
   );
   const [section, setSection] = useState<
-    "services" | "trips" | "ready" | "documents"
-  >("services");
+    "overview" | "services" | "trips" | "ready" | "documents"
+  >("overview");
   return (
     <dialog ref={dialog} className="ops-drawer" aria-labelledby={titleId} onCancel={(event) => {
       event.preventDefault();
@@ -667,7 +671,7 @@ function BookingOperations({ s, booking, busy, run: submit, close }: any) {
           <div>
             <p className="eyebrow">{booking.bookingNumber}</p>
             <h2 id={titleId}>{booking.destination || "Trip coordination"}</h2>
-            <small>{booking.status}</small>
+            <small>{bookingStatusLabel(booking.status)}</small>
           </div>
           <button type="button" className="icon-button" aria-label="Close trip details" onClick={close}>
             <X />
@@ -675,25 +679,17 @@ function BookingOperations({ s, booking, busy, run: submit, close }: any) {
         </div>
         {error && <p className="form-error" role="alert">{error}</p>}
       </header>
-      <div className="drawer-tabs">
-        {[
-          ["services", "Services"],
-          ["trips", "Trip plan"],
-          ["ready", "Readiness"],
-          ["documents", "Documents"],
-        ].map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={section === id}
-            className={section === id ? "active" : ""}
-            onClick={() => setSection(id as any)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      {!readiness.length && (
+      <div className="drawer-tabs"><button type="button" className={section === "overview" ? "active" : ""} onClick={()=>setSection("overview")}>Trip overview</button>
+        <details><summary>Optional trip details</summary><div className="booking-record-links">
+        {[["services","Services"],["trips","Driver trips"],["ready","Before travel"],["documents","Documents"]].map(([id,label])=><button type="button" key={id} className={section===id ? "button primary":"button secondary"} onClick={()=>setSection(id as any)}>{label}</button>)}
+        </div></details></div>
+      {section === "overview" && <div className="trip-simple-overview">
+        <AgreedTripDetails booking={booking} />
+        <BookingTripActions key={booking.version} booking={booking} actor={s.actor} busy={busy} run={run}/>
+        <p>Services, driver trips, documents and the readiness checklist are optional. Use Optional trip details when you want to record them here.</p>
+        <p><Link href={`/bookings/${encodeURIComponent(booking._id)}`}>Booking, invoice and payments</Link> · <Link href={`/settlements/${encodeURIComponent(booking._id)}`}>Change or cancel trip</Link></p>
+      </div>}
+      {section !== "overview" && !readiness.length && (
         <div className="banner action-banner">
           <span>Start the simple readiness checklist for this booking.</span>
           <button
@@ -748,7 +744,7 @@ function BookingOperations({ s, booking, busy, run: submit, close }: any) {
           run={run}
         />
       )}
-      <div className="completion-card">
+      {section === "ready" && <div className="completion-card">
         <div>
           <b>Finish the trip</b>
           <p>
@@ -758,7 +754,7 @@ function BookingOperations({ s, booking, busy, run: submit, close }: any) {
         </div>
         <button
           className="button primary"
-          disabled={busy || booking.status === "Trip completed"}
+          disabled={busy || ["Trip completed", "Cancelled"].includes(booking.status)}
           onClick={() =>
             run("trip-complete", {
               bookingId: booking._id,
@@ -768,7 +764,7 @@ function BookingOperations({ s, booking, busy, run: submit, close }: any) {
         >
           <Flag /> Mark trip completed
         </button>
-      </div>
+      </div>}
     </dialog>
   );
 }
@@ -791,9 +787,11 @@ function ArrangementSection({ s, booking, rows, busy, run }: any) {
     currency: booking.currency || "INR",
     dueAt: "",
   };
+  const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Row | null>(null);
   const [form, setForm] = useState<any>(blank);
   const edit = (row?: Row) => {
+    setFormOpen(true);
     setEditing(row || null);
     setForm(
       row
@@ -857,8 +855,9 @@ function ArrangementSection({ s, booking, rows, busy, run }: any) {
           text="Add only services needed for this accepted booking."
         />
       )}
-      <div className="subform">
-        <h4>{editing ? "Edit service" : "Add service"}</h4>
+      {formOpen && <div className="subform">
+        <div className="section-title"><h4>{editing ? "Edit service" : "Add service"}</h4>
+          <button type="button" className="button secondary" onClick={() => setFormOpen(false)}>Close</button></div>
         <div className="form-grid two">
           <Field label="Service type">
             <select
@@ -991,7 +990,7 @@ function ArrangementSection({ s, booking, rows, busy, run }: any) {
           </Field>
         )}
         {form.responsibility === "Agency arranged" && booking.paymentTracking !== false && (
-          <div className="form-grid three">
+          <details className="optional-supplier-cost"><summary>Supplier cost (optional)</summary><div className="form-grid three">
             <Field label="Supplier cost">
               <input
                 type="number"
@@ -1017,7 +1016,7 @@ function ArrangementSection({ s, booking, rows, busy, run }: any) {
                 onChange={(e) => setForm({ ...form, dueAt: e.target.value })}
               />
             </Field>
-          </div>
+          </div></details>
         )}
         <p className="form-help">
           Sales can prepare drafts and holds. Owner confirms agency supplier
@@ -1041,12 +1040,12 @@ function ArrangementSection({ s, booking, rows, busy, run }: any) {
                 data,
               })
             )
-              edit();
+              setFormOpen(false);
           }}
         >
           <Check /> Save service
         </button>
-      </div>
+      </div>}
     </div>
   );
 }

@@ -4,7 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { defaultInvoiceTemplate } from "@/lib/invoice-domain";
 
-export function InvoiceDocumentEditor({ template, booking, data, setData, updateLine, totals, calculationError, busy }: any) {
+export function InvoiceDocumentEditor({ template, booking, data, setData, updateLine, totals, calculationError, busy, preview = false }: any) {
   const t = { ...defaultInvoiceTemplate, ...template };
   const money = (value: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: booking.currency }).format((value || 0) / 100);
   const change = (key: string, value: any) => setData({ ...data, [key]: value });
@@ -12,8 +12,8 @@ export function InvoiceDocumentEditor({ template, booking, data, setData, update
   const input = (label: string, value: string, set: (value: string) => void, area = false) => <label className="invoice-paper-field"><span>{label}</span>{area
     ? <textarea aria-label={label} value={value || ""} onChange={e => set(e.target.value)} />
     : <input aria-label={label} value={value || ""} onChange={e => set(e.target.value)} />}</label>;
-  return <>
-    <p className="invoice-edit-help">Click the invoice fields to edit. Company and bank details come from <Link href="/invoice-settings">Invoice template</Link>.</p>
+  return <fieldset disabled={preview} className={preview ? "invoice-live-preview" : "invoice-document-fields"}>
+    {!preview && <p className="invoice-edit-help">Click the invoice fields to edit. Company and bank details come from <Link href="/invoice-settings">Invoice template</Link>.</p>}
     <article className="invoice-paper">
       <h3>{t.documentTitle} <small>Draft</small></h3>
       <div className="invoice-paper-brand">
@@ -47,7 +47,7 @@ export function InvoiceDocumentEditor({ template, booking, data, setData, update
             <select aria-label={`Row type ${index + 1}`} value={line.kind} onChange={e => updateLine(index, { kind: e.target.value })}><option>Charge</option><option>Note</option></select></td>
           {t.showQuantity && <td>{line.kind === "Charge" && <input aria-label={`Quantity row ${index + 1}`} type="number" min=".01" step=".01" value={line.quantity} onChange={e => updateLine(index, { quantity: e.target.value })}/>}</td>}
           {t.showUnitPrice && <td>{line.kind === "Charge" && <input aria-label={`Price row ${index + 1}`} type="number" min="0" step=".01" value={line.unitPrice} onChange={e => updateLine(index, { unitPrice: e.target.value })}/>}</td>}
-          {t.showGstRate && <td>{line.kind === "Charge" && <input aria-label={`GST rate row ${index + 1}`} disabled={data.taxMode === "No GST"} type="number" min="0" max="100" step=".01" value={line.gstRate} onChange={e => updateLine(index, { gstRate: Number(e.target.value) })}/>}</td>}
+          {t.showGstRate && <td>{line.kind === "Charge" && <input aria-label={`GST rate row ${index + 1}`} disabled={data.taxMode === "No GST"} type="number" min="0" max="100" step=".01" value={preview && (data.taxMode === "No GST" || !line.gstRate) ? "" : line.gstRate} onChange={e => updateLine(index, { gstRate: Number(e.target.value) })}/>}</td>}
           <td>{line.kind === "Charge" && totals && money(totals.lines[index]?.taxableMinor)}</td>
           <td><button type="button" aria-label={`Remove row ${index + 1}`} disabled={busy || data.lines.length === 1} onClick={() => change("lines", data.lines.filter((_: any, i: number) => i !== index))}>×</button></td>
         </tr>)}</tbody>
@@ -60,7 +60,7 @@ export function InvoiceDocumentEditor({ template, booking, data, setData, update
         <section>{t.showBankDetails && <><h4>Bank details</h4>{[["Account name", t.accountName], ["Account number", t.accountNumber], ["IFSC", t.ifsc], ["Account type", t.accountType], ["Bank", t.bankName]].filter(([, value]) => value).map(([label, value]) => <p key={label}><b>{label}</b> {value}</p>)}
           {!t.accountNumber && <Link href="/invoice-settings">Add bank details</Link>}</>}
           {t.paymentTerms && <p>{t.paymentTerms}</p>}
-          {t.showPaymentSummary && <p>Received {money(booking.verifiedPaidMinor)} · Balance {money(booking.outstandingMinor)}</p>}
+          {t.showPaymentSummary && <p>Received {money(booking.verifiedPaidMinor)} · Agreed booking balance {money(booking.outstandingMinor)}</p>}
         </section>
         <section>{calculationError ? <p role="alert">{calculationError}</p> : totals && <dl className="invoice-paper-totals">
           <div><dt>Taxable value</dt><dd>{money(totals.taxableMinor)}</dd></div>
@@ -74,13 +74,13 @@ export function InvoiceDocumentEditor({ template, booking, data, setData, update
       <div className="invoice-paper-signatures">{t.showReceiverSignature && <span>Receiver’s signature</span>}{t.showAuthorisedSignature && <span>For {t.legalName}<br/>{t.authorisedSignatory}<br/>Authorised signature</span>}</div>
       <p className="invoice-paper-footer">{t.footerNote}</p>
     </article>
-    <details className="invoice-tax-settings"><summary>Tax and print settings</summary>
+    {!preview && <details className="invoice-tax-settings"><summary>Tax and print settings</summary>
       <div className="invoice-meta-grid"><label>Tax method<select aria-label="Tax method" value={data.taxMode} onChange={e => change("taxMode", e.target.value)}><option>No GST</option><option>CGST + SGST</option><option>IGST</option></select></label>
         {t.showTcs && <label>TCS %<input type="number" min="0" max="100" step=".01" value={data.tcsRate} onChange={e => change("tcsRate", Number(e.target.value))}/></label>}
         <label>Print-copy labels<input value={data.copyLabels} onChange={e => change("copyLabels", e.target.value)}/></label>
       </div>
       {data.taxMode !== "No GST" && !data.lines.some((line: any) => line.kind === "Charge" && line.gstRate > 0) && <p role="status">GST is selected. Enter the applicable GST rate in each charge row.</p>}
       {(!t.showGstRate || !t.showUnitPrice || !t.showQuantity || !t.showHsn) && <p>Some columns are hidden by your template. Open Invoice template to show and edit them.</p>}
-    </details>
-  </>;
+    </details>}
+  </fieldset>;
 }

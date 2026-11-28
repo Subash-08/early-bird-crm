@@ -1,5 +1,5 @@
-const STATIC_CACHE = "earlybird-static-v1";
-const SAFE_ASSETS = ["/offline.html", "/icon.svg", "/icon-maskable.svg"];
+const STATIC_CACHE = "earlybird-static-v2";
+const SAFE_ASSETS = ["/offline.html", "/icon.svg", "/icon-maskable.svg", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/earlybird-vacations-mark.png"];
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(STATIC_CACHE).then((cache) => cache.addAll(SAFE_ASSETS)).then(() => self.skipWaiting()));
 });

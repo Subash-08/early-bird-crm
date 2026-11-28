@@ -1,5 +1,5 @@
 export const activeQuoteStatuses: readonly string[] = [
-  "Requested", "Needs information", "Draft", "Approved", "Sent", "Accepted", "Changes requested",
+  "Requested", "Needs information", "Draft", "Approved", "Sent", "On hold", "Accepted", "Changes requested",
 ];
 
 export function quoteRequestBlock(enquiry: { stage?: string; reviewNeeded?: boolean }) {

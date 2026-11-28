@@ -30,6 +30,28 @@ beforeAll(async () => {
 afterAll(async () => { if (db) await (await db.client()).close(); if (replica) await replica.stop(); });
 
 describe("Phase 5 live database workflows", () => {
+  it("confirms optional dates and permits only Owner completion without setup", async () => {
+    const bookingId = await fixture();
+    const bookings = await db.collection("bookings");
+    await bookings.updateOne({_id:bookingId},{$set:{status:"Ready for coordination",operationsReleased:false,serviceStart:"",serviceEnd:"",outstandingMinor:2500}});
+    const service = await import("../src/server/bookings");
+    const ops = await import("../src/server/operations");
+    await expect(service.saveConfirmedBookingDates(driver,{bookingId,version:1,startDate:"2026-12-01",endDate:"2026-12-04"})).rejects.toThrow("403");
+    await expect(service.saveConfirmedBookingDates(sales,{bookingId,version:1,startDate:"2026-12-04",endDate:"2026-12-01"})).rejects.toThrow("Return date");
+    await service.saveConfirmedBookingDates(sales,{bookingId,version:1,startDate:"2026-12-01",endDate:"2026-12-04"});
+    const dated = await bookings.findOne({_id:bookingId});
+    expect(dated).toMatchObject({serviceStart:"2026-12-01",serviceEnd:"2026-12-04"});
+    await expect(service.saveConfirmedBookingDates(owner,{bookingId,version:dated!.version,startDate:"2026-12-02",endDate:"2026-12-05"})).rejects.toThrow("Booking changes");
+    await expect(ops.completeTrip(sales,{bookingId,version:dated!.version,manual:true,note:"Trip finished"})).rejects.toThrow("Owner confirmation");
+    await expect(ops.completeTrip(owner,{bookingId,version:dated!.version,manual:true,note:""})).rejects.toThrow("completion note");
+    await ops.completeTrip(owner,{bookingId,version:dated!.version,manual:true,note:"Owner confirms services were handled outside CRM"});
+    expect(await bookings.findOne({_id:bookingId})).toMatchObject({status:"Trip completed",tripCompletionMethod:"Owner confirmation",outstandingMinor:2500});
+    expect(await (await db.collection("arrangements")).findOne({bookingId})).toMatchObject({confirmationStatus:"Confirmed"});
+    const cancelledId = await fixture();
+    await bookings.updateOne({_id:cancelledId},{$set:{status:"Cancelled"}});
+    await expect(ops.completeTrip(owner,{bookingId:cancelledId,version:1,manual:true,note:"Trip finished"})).rejects.toThrow("cancelled");
+  });
+
   it("blocks other roles, other assignments, other agencies and self-review", async () => {
     const bookingId = await fixture();
     await expect(api.settlementView(driver, bookingId)).rejects.toThrow("403");

@@ -111,6 +111,8 @@ export async function indexes() {
       .collection("bookings")
       .createIndex({ org: 1, operationsAssigneeIds: 1, status: 1 }),
     d.collection("bookings").createIndex({ org: 1, updatedAt: -1 }),
+    d.collection("bookings").createIndex({ org: 1, createdAt: -1, _id: 1 }),
+    d.collection("bookings").createIndex({ org: 1, salesAssigneeId: 1, createdAt: -1, _id: 1 }),
     d.collection("bookings").createIndex({ org: 1, status: 1, serviceStart: 1, updatedAt: -1 }),
     d.collection("bookings").createIndex({ org: 1, customerId: 1, updatedAt: -1 }),
     d.collection("bookings").createIndex({ org: 1, enquiryId: 1, createdAt: -1, _id: -1 }),

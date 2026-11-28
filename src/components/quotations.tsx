@@ -493,7 +493,7 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
   const canRecordAcceptance = agreedPriceOptions(q.snapshot?.content).length > 0;
   const [decisionType, setDecisionType] = useState("Accepted");
   const [downloadClicked, setDownloadClicked] = useState(false);
-  const readyToShare = canShare && q.pdfStatus === "Ready" && ["Approved", "Sent"].includes(q.status);
+  const readyToShare = canShare && q.pdfStatus === "Ready" && ["Approved", "Sent", "On hold"].includes(q.status);
   const isPrevious = q.status === "Superseded";
   const openAction = (next: "share" | "decision" | "revise" | "return") => {
     setPanel(next);
@@ -583,17 +583,17 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
       {(readyToShare || q.status === "Rejected" || q.status === "Changes requested" ||
         q.status === "Expired" || q.pdfStatus === "Failed") && !isPrevious && <section className="quote-next-step" aria-label="Next step">
         <div>
-          <b>{q.status === "Sent" ? "Waiting for the customer" : q.status === "Rejected" ? "Customer declined" :
+          <b>{["Sent", "On hold"].includes(q.status) ? "Waiting for the customer" : q.status === "Rejected" ? "Customer declined" :
             q.status === "Changes requested" ? "Prepare a revised quotation" : q.status === "Expired" ? "Quotation expired" :
             q.pdfStatus === "Failed" ? "PDF could not be created" : "Ready to send"}</b>
-          <p>{q.status === "Sent" ? (canRecordAcceptance ? "Record the customer’s reply when it arrives." : "You can record changes or a decline. Send a priced version before recording acceptance.") :
+          <p>{["Sent", "On hold"].includes(q.status) ? (canRecordAcceptance ? "Record the customer’s reply when it arrives." : "You can record changes or a decline. Send a priced version before recording acceptance.") :
             q.status === "Rejected" ? "The Owner can create a new version if the customer wants another offer." :
             q.status === "Changes requested" ? "The Owner can update the package in a new version." :
             q.status === "Expired" ? "Create and send a new version before recording acceptance." :
             q.pdfStatus === "Failed" ? "The Owner can retry the PDF." :
             downloadClicked ? "After sending the PDF to the customer, select Mark as sent." :
             "Download the PDF, send it to the customer, then mark this version as sent."}</p>
-          {q.status === "Sent" && q.lastSharedAt && <p><small>Last sent {shortIndiaTime(q.lastSharedAt)} IST</small></p>}
+          {["Sent", "On hold"].includes(q.status) && q.lastSharedAt && <p><small>Last sent {shortIndiaTime(q.lastSharedAt)} IST</small></p>}
           {q.status === "Rejected" && q.decisionReason && <p>{q.decisionReason}</p>}
         </div>
         <div className="quote-actions">
@@ -601,9 +601,10 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
             <a className="button secondary" href={`/api/documents/quote/${encodeURIComponent(q._id)}`} download onClick={() => setDownloadClicked(true)}><Download /> Download quotation PDF</a>
             <button type="button" className="button primary" disabled={busy} onClick={() => openAction("share")}><Send /> Mark as sent</button>
           </>}
-          {q.status === "Sent" && readyToShare && <>
+          {["Sent", "On hold"].includes(q.status) && readyToShare && <>
             {canRecordAcceptance && <button type="button" className="button primary" disabled={busy} onClick={() => { setDecisionType("Accepted"); openAction("decision"); }}><Check /> Customer accepted</button>}
             <button type="button" className={`button ${canRecordAcceptance ? "secondary" : "primary"}`} disabled={busy} onClick={() => { setDecisionType("Changes requested"); openAction("decision"); }}><FilePenLine /> Customer wants changes</button>
+            <button type="button" className="button secondary" disabled={busy} onClick={() => { setDecisionType("On hold"); openAction("decision"); }}>Customer needs time</button>
             <button type="button" className="button secondary" disabled={busy} onClick={() => { setDecisionType("Rejected"); openAction("decision"); }}>Customer declined</button>
           </>}
           {s.actor.role === "owner" && q.pdfStatus === "Failed" && <button type="button" className="button secondary" disabled={busy} onClick={() => action("quote-pdf-retry", { quoteId: q._id })}><RefreshCw /> Retry PDF</button>}
@@ -619,9 +620,9 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
           <a className="button secondary" href={`/api/documents/quote/${encodeURIComponent(q._id)}`} download><Download /> {isPrevious ? "Download previous PDF" : "Download quotation PDF"}</a>}
         {canShare && q.pdfStatus === "Ready" && !q.snapshot?.pricedPackage &&
           <a className="button secondary" href={`/api/documents/quote/${encodeURIComponent(q._id)}/package`} download><Download /> Download detailed package</a>}
-        {readyToShare && q.status === "Sent" && <button type="button" className="button secondary" disabled={busy} onClick={() => openAction("share")}><Send /> Record a resend</button>}
-        {s.actor.role === "owner" && !booking?.invoice && !booking?.requiresBookingChange && !q.amendmentRequested &&
-          ["Approved", "Sent", "Accepted"].includes(q.status) &&
+        {readyToShare && ["Sent", "On hold"].includes(q.status) && <button type="button" className="button secondary" disabled={busy} onClick={() => openAction("share")}><Send /> Record a resend</button>}
+        {s.actor.role === "owner" && (!booking || booking.canRevisePackage) && !q.amendmentRequested &&
+          ["Approved", "Sent", "On hold", "Accepted"].includes(q.status) &&
           <button type="button" className="button secondary" disabled={busy} onClick={() => openAction("revise")}><Copy /> Create revised quote</button>}
       </div>
       {["share", "decision", "return", "revise"].includes(panel) && <div id="quotation-action-form" className="quote-reply-panel" tabIndex={-1}>
@@ -1716,11 +1717,11 @@ function QuotePreview({ q, content: rawContent, customer, editSection, proofUrl,
           })}
         </div>
       </section>}
-      {!editable && content.options.some(option => "prices" in option) && (q.snapshot || content.options.length === 1) && <PreviewSection title="Package price">
-        {content.options.map((x: any) => (
+      {!editable && content.options.some(option => "prices" in option) && (q.snapshot || content.options.length === 1) && <PreviewSection title={q.status === "Accepted" ? "Agreed package price" : "Package price"}>
+        {content.options.filter((option: any) => q.status !== "Accepted" || !q.selectedOptionId || option.id === q.selectedOptionId).map((x: any) => (
           <div className="preview-option" key={x.id}>
             <div>
-              {content.options.length > 1 && <b>{x.name}</b>}
+              {content.options.length > 1 && <b>{String(x.name).replace("Breakfast plan (CP)", "Breakfast included").replace("Breakfast and dinner (MAP)", "Breakfast and dinner included")}</b>}
               {x.prices?.map((line: string, i: number) => <p key={i}>{line}</p>)}
               {x.description && <p>{x.description}</p>}
               {x.hotel && <p>Stay · {x.hotel}</p>}
@@ -1778,7 +1779,7 @@ function Share({ q, busy, submit }: any) {
         });
       }}
     >
-      <h3 className="span">{q.status === "Sent" ? "Record a resend" : "Mark as sent"}</h3>
+      <h3 className="span">{["Sent", "On hold"].includes(q.status) ? "Record a resend" : "Mark as sent"}</h3>
       <Select
         label="Channel"
         value={data.channel}
@@ -1813,7 +1814,7 @@ function Share({ q, busy, submit }: any) {
         <AlertCircle />
         Send the PDF yourself before saving. The CRM records the send time and channel.
       </div>
-      <Foot busy={busy} text={q.status === "Sent" ? "Save resend" : "Mark as sent"} disabled={!data.sharedAt} />
+      <Foot busy={busy} text={["Sent", "On hold"].includes(q.status) ? "Save resend" : "Mark as sent"} disabled={!data.sharedAt} />
     </form>
   );
 }
@@ -1842,7 +1843,7 @@ function Decision({ q, busy, submit, initialDecision }: any) {
         label="Decision"
         value={data.decision}
         set={(v: string) => setData({ ...data, decision: v })}
-        options={options.length ? ["Accepted", "Rejected", "Changes requested"] : ["Rejected", "Changes requested"]}
+        options={options.length ? ["Accepted", "Rejected", "Changes requested", "On hold"] : ["Rejected", "Changes requested", "On hold"]}
       />
       {data.decision === "Accepted" && options.length > 1 && (
         <Select
@@ -1879,14 +1880,14 @@ function Decision({ q, busy, submit, initialDecision }: any) {
         label={
           data.decision === "Accepted"
             ? "Acceptance note"
-            : data.decision === "Changes requested" ? "Changes requested by the customer" : "Why the customer declined"
+            : data.decision === "On hold" ? "Why the customer needs time" : data.decision === "Changes requested" ? "Changes requested by the customer" : "Why the customer declined"
         }
         value={data.reason}
         set={(v: string) => setData({ ...data, reason: v })}
         area
         span
       />
-      <Foot busy={busy} text={data.decision === "Changes requested" ? "Save requested changes" : data.decision === "Rejected" ? "Record decline" : "Record acceptance & open booking"} disabled={!data.decidedAt || (data.decision === "Accepted" ? !data.selectedOptionId || (!data.reference.trim() && !data.reason.trim()) : !data.reason.trim())} />
+      <Foot busy={busy} text={data.decision === "Changes requested" ? "Save requested changes" : data.decision === "Rejected" ? "Record decline" : data.decision === "On hold" ? "Put on hold" : "Record acceptance & open booking"} disabled={!data.decidedAt || (data.decision === "Accepted" ? !data.selectedOptionId || (!data.reference.trim() && !data.reason.trim()) : !data.reason.trim())} />
     </form>
   );
 }

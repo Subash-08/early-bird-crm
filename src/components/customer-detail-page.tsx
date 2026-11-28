@@ -1,4 +1,5 @@
 "use client";
+import { bookingStatusLabel } from "@/lib/booking-status-label";
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -100,7 +101,7 @@ export function CustomerDetailPage({ id, embedded = false, back, openBooking }: 
             <Link href={`/bookings/${encodeURIComponent(row._id)}`} prefetch={false} onNavigate={openBooking ? event => {
               event.preventDefault();
               openBooking(row._id);
-            } : undefined}>{row.bookingNumber || "Open booking"}</Link><span>{row.status}</span>
+            } : undefined}>{row.bookingNumber || "Open booking"}</Link><span>{bookingStatusLabel(row.status)}</span>
             <small>{row.destination || "Destination pending"} · {period(row.serviceStart, row.serviceEnd)}</small>
             <BookingAmounts finance={row.finance} invoiceStatus={row.invoiceStatus} />
           </article>)}
@@ -166,6 +167,7 @@ function EnquirySummary({ row, quotation }: { row: Row; quotation?: Row }) {
     Draft: "Quotation draft",
     Approved: "Quotation approved",
     Sent: "Quotation sent",
+    "On hold": "Customer needs time",
     "Needs information": "Quotation needs information",
     "Changes requested": "Quotation changes requested",
     Expired: "Quotation expired",

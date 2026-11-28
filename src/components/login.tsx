@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
-import { ArrowLeft, ArrowRight, Compass, Plane, UserPlus } from "lucide-react";
+import { ArrowLeft, ArrowRight, Compass, UserPlus } from "lucide-react";
+import { AgencyBrand } from "./agency-brand";
 import { authClient } from "@/lib/auth-client";
 import { loginFeedback } from "@/lib/login-feedback";
 
@@ -91,7 +92,7 @@ export function Login() {
     <main className="auth-page">
       <section className="auth-art">
         <div className="brand">
-          <span className="brand-mark"><Plane /></span><span>EarlyBird</span>
+          <AgencyBrand />
         </div>
         <div>
           <p className="eyebrow">Travel CRM</p>

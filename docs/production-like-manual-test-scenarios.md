@@ -1,3 +1,5 @@
+> Updated demo data: use [the 44-scenario guide](demo-scenario-matrix.md) or open `demo-scenario-matrix.html` in your browser. The old demo booking URLs below may have been replaced.
+
 # EarlyBird CRM — production-like manual test using the current seeded data
 
 Updated: 4 November 2026

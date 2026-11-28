@@ -5,7 +5,7 @@ const short=z.string().trim().max(300).default('');
 const long=z.string().trim().max(10000).default('');
 const money=z.string().trim().regex(/^\d{0,9}(\.\d{1,2})?$/,'Use a positive amount with up to two decimals.').default('0');
 const isoDate=z.union([z.literal(''),z.iso.date()]).default('');
-export const quoteStatuses=['Requested','Needs information','Draft','Approved','Sent','Accepted','Rejected','Changes requested','Expired','Superseded'] as const;
+export const quoteStatuses=['Requested','Needs information','Draft','Approved','Sent','On hold','Accepted','Rejected','Changes requested','Expired','Superseded'] as const;
 export const serviceTypes=['Accommodation','Car / transfer','Flight coordination','Train coordination','Bus coordination','Ferry / boat','Activities','Visa / permit assistance','Other'] as const;
 export const responsibilities=['Agency arranged','Customer booked','Third-party arranged','Not required'] as const;
 

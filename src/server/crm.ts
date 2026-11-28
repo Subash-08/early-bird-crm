@@ -267,7 +267,7 @@ export async function saveCustomerNumbers(a: Actor, input: unknown) {
 export type WorkspaceScope =
   | "all" | "shell" | "dashboard" | "enquiries" | "customers" | "quotations"
   | "bookings" | "operations" | "settlements" | "tasks" | "notifications"
-  | "reports" | "imports" | "invoice-settings" | "staff" | "attendance";
+  | "payments" | "reports" | "imports" | "invoice-settings" | "staff" | "attendance";
 
 export type WorkspaceListQuery = {
   recordId?: string;
@@ -341,7 +341,7 @@ export async function snapshot(
     ...bookingAccess,
     ...(recordId ? { _id: recordId } : {}),
     ...(scope === "operations" ? { operationsReleased: true } : {}),
-    ...(bookingIsPrimary && status ? { status } : {}),
+    ...(bookingIsPrimary && status ? { status: status === "Pending confirmation" ? { $in: ["Pending confirmation", "Operations released"] } : status } : {}),
     ...(bookingIsPrimary && assigneeId && a.role === "owner"
       ? { $or: [{ salesAssigneeId: assigneeId }, { operationsAssigneeIds: assigneeId }] }
       : {}),
@@ -363,6 +363,16 @@ export async function snapshot(
       .toArray()
   ).map((booking) => publicBookingForRole(booking, a.role)) : [];
   const bookingIds = bookings.map((booking) => booking._id);
+  if (scope === "settlements" && bookings.length && a.role !== "operations") {
+    const changes = await (await collection("bookingChanges")).aggregate([
+      { $match: { org: a.org, bookingId: { $in: bookingIds } } },
+      { $group: { _id: "$bookingId", total: { $sum: 1 },
+        pending: { $sum: { $cond: [{ $in: ["$status", ["Pending review", "Awaiting customer"]] }, 1, 0] } } } },
+    ]).toArray();
+    const summary = new Map(changes.map(row => [row._id, { total: row.total, pending: row.pending }]));
+    for (const booking of bookings) booking.changeSummary = summary.get(booking._id) || { total: 0, pending: 0 };
+  }
+
   if (recordId && scope === "bookings" && a.role !== "operations" && bookings[0]) {
     const [customer, change] = await Promise.all([
       bookings[0].customerId ? collection("customers").then(rows => rows.findOne(

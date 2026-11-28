@@ -170,6 +170,7 @@ export async function initializeOperations(a: Actor, input: unknown) {
     .parse(input);
   return transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
+    if (["Cancelled", "Trip completed"].includes(booking.status)) throw new Error("This trip is closed. Setup is no longer needed.");
     if (!booking.operationsReleased)
       throw new Error("Release this booking to Operations first.");
     const existing = await (
@@ -1465,14 +1466,20 @@ export async function saveTravelDocument(a: Actor, input: unknown) {
 export async function completeTrip(a: Actor, input: unknown) {
   coordinator(a);
   const p = z
-    .object({ bookingId: z.string(), version: z.number() })
+    .object({ bookingId: z.string(), version: z.number(), manual: z.boolean().default(false), note: z.string().trim().max(2000).default("") })
     .strict()
     .parse(input);
   return transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
     if (booking.status === "Cancelled") throw new Error("This booking was cancelled and cannot be completed as a trip.");
-    if (!booking.operationsReleased) throw new Error("Start coordination before completing this trip.");
+    if (p.manual && (a.role !== "owner" || p.note.length < 3))
+      throw new Error("403: Owner confirmation and a completion note are required.");
+    if (!p.manual && !booking.operationsReleased) throw new Error("Start coordination before completing this trip.");
     if (booking.status === "Trip completed") return booking._id;
+    if (p.manual && (booking.packageChangePending || await (await collection("bookingChanges")).findOne({
+      org: a.org, bookingId: booking._id, status: { $in: ["Pending review", "Awaiting customer"] },
+    }, { session: s, projection: { _id: 1 } })))
+      throw new Error("Resolve the pending package or booking change before completing this trip.");
     const [arrangements, segments, readiness, incidents] = await Promise.all([
       (await collection("arrangements"))
         .find(
@@ -1499,15 +1506,15 @@ export async function completeTrip(a: Actor, input: unknown) {
         { session: s },
       ),
     ]);
-    if (arrangements.some((item) => item.confirmationStatus !== "Confirmed"))
+    if (!p.manual && arrangements.some((item) => item.confirmationStatus !== "Confirmed"))
       throw new Error(
         "Resolve or confirm every active agency arrangement first.",
       );
-    if (segments.some((item) => item.status !== "Completed"))
+    if (!p.manual && segments.some((item) => item.status !== "Completed"))
       throw new Error("Complete every active trip segment first.");
-    if (readiness.some((item) => ["Pending", "Blocked"].includes(item.status)))
+    if (!p.manual && readiness.some((item) => ["Pending", "Blocked"].includes(item.status)))
       throw new Error("Resolve every pending or blocked readiness item first.");
-    if (incidents) throw new Error("Resolve open trip incidents first.");
+    if (!p.manual && incidents) throw new Error("Resolve open trip incidents first.");
     const result = await (
       await collection("bookings")
     ).updateOne(
@@ -1517,6 +1524,8 @@ export async function completeTrip(a: Actor, input: unknown) {
           status: "Trip completed",
           tripCompletedAt: now(),
           tripCompletedById: a.id,
+          tripCompletionMethod: p.manual ? "Owner confirmation" : "Checklist",
+          tripCompletionNote: p.note,
           settlementOutstanding: booking.paymentTracking !== false,
           updatedAt: now(),
         },
@@ -1526,6 +1535,10 @@ export async function completeTrip(a: Actor, input: unknown) {
     );
     if (!result.matchedCount)
       throw new Error("409: Booking changed. Refresh first.");
+    if (p.manual) await (await collection("tasks")).updateMany({
+      org: a.org, bookingId: booking._id, status: { $nin: ["Done", "Cancelled"] },
+      _id: { $regex: "^(booking:ops:|trip:|readiness:)" },
+    }, { $set: { status: "Cancelled", note: "Owner confirmed the trip complete outside optional setup.", updatedAt: now() }, $inc: { version: 1 } }, { session: s });
     await task(
       a,
       `feedback:${booking._id}`,
@@ -1546,7 +1559,7 @@ export async function completeTrip(a: Actor, input: unknown) {
     await audit(
       a,
       booking._id,
-      "Trip marked complete; financial settlement remains open",
+      p.manual ? `Owner confirmed trip completion: ${p.note}. Services were handled or reviewed outside the optional checklist.` : "Trip marked complete; financial settlement remains open",
       s,
     );
     return booking._id;

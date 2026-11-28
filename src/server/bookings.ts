@@ -307,6 +307,33 @@ export async function convertAcceptedQuote(a: Actor, input: unknown) {
   });
 }
 
+export async function saveConfirmedBookingDates(a: Actor, input: unknown) {
+  if (a.role === "operations") throw new Error("403: Only Owner or assigned Sales can set travel dates.");
+  const p = z.object({
+    bookingId: z.string().min(1), version: z.number().int().positive(),
+    startDate: z.iso.date(), endDate: z.iso.date(),
+  }).strict().refine(value => value.endDate >= value.startDate, "Return date must be on or after departure.").parse(input);
+  return transact(async session => {
+    const booking = await bookingAccess(a, p.bookingId, session);
+    if (["Cancelled", "Trip completed"].includes(booking.status)) throw new Error("This trip is closed.");
+    if (booking.serviceStart || booking.serviceEnd) throw new Error("Use Booking changes to update already confirmed dates.");
+    if (booking.packageChangePending || await (await collection("bookingChanges")).findOne({
+      org: a.org, bookingId: booking._id, status: { $in: ["Pending review", "Awaiting customer"] },
+    }, { session, projection: { _id: 1 } })) throw new Error("Resolve the pending package or booking change before setting dates.");
+    const result = await (await collection("bookings")).updateOne({ _id: booking._id, org: a.org, version: p.version },
+      { $set: { serviceStart: p.startDate, serviceEnd: p.endDate, travelDatesConfirmedAt: now(), travelDatesConfirmedById: a.id, updatedAt: now() }, $inc: { version: 1 } }, { session });
+    if (!result.matchedCount) throw new Error("409: Booking changed. Refresh before saving dates.");
+    if (booking.enquiryId) await (await collection("enquiries")).updateOne(
+      { _id: booking.enquiryId, org: a.org },
+      { $set: { dateMode: "Exact", departure: p.startDate, returnDate: p.endDate, updatedAt: now() }, $inc: { version: 1 } }, { session });
+    await audit(a, booking._id, `Travel dates confirmed: ${p.startDate} to ${p.endDate}`, session);
+    const recipients = new Set([booking.ownerId, booking.salesAssigneeId, booking.operationsCoordinatorId, ...(booking.operationsAssigneeIds || [])].filter(Boolean));
+    recipients.delete(a.id);
+    for (const recipient of recipients) await notify(a, recipient, `booking-dates:${booking._id}:${p.version}:${recipient}`, "Travel dates confirmed. Review trip arrangements.", booking._id, session);
+    return booking._id;
+  });
+}
+
 export async function saveBookingDetails(a: Actor, input: unknown) {
   if (a.role === "operations") throw new Error("403: Not permitted.");
   const raw = z
@@ -998,6 +1025,7 @@ export async function releaseOperations(a: Actor, input: unknown) {
   const p = releaseSchema.parse(input);
   return transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
+    if (booking.status === "Trip completed") throw new Error("This trip is already completed.");
     if (booking.operationsReleased) return booking._id;
     if (booking.status === "Cancelled") throw new Error("A cancelled booking cannot be released to Operations.");
     if (booking.paymentTracking !== false) {
@@ -1027,9 +1055,11 @@ export async function releaseOperations(a: Actor, input: unknown) {
     if (people.length !== uniqueAssignees.length)
       throw new Error("Choose only active Operations staff.");
     const directLead = direct ? await staff.findOne(
-      { _id: booking.salesAssigneeId, org: a.org, role: { $in: ["owner", "sales"] }, status: "active" },
+      { _id: p.coordinatorId || booking.salesAssigneeId, org: a.org, role: { $in: ["owner", "sales"] }, status: "active" },
       { session: s },
     ) : null;
+    if (direct && p.coordinatorId && (!directLead || (directLead.role !== "owner" && directLead._id !== booking.salesAssigneeId)))
+      throw new Error("Choose an active Owner or the assigned Sales lead.");
     const checklist = serviceChecklist(booking);
     if (!checklist.length) {
       if (!direct) throw new Error("The accepted quotation has no agency service to release.");
@@ -1047,6 +1077,8 @@ export async function releaseOperations(a: Actor, input: unknown) {
           operationsReleasedAt: now(),
           operationsReleasedById: a.id,
           operationsReleaseReason: p.overrideReason,
+          operationsCoordinatorId: direct ? (directLead?._id ?? a.id) : "",
+          operationsCoordinatorName: direct ? (directLead?.name ?? a.name) : "",
           operationsCoordinationMode: p.coordinationMode,
           operationsAssigneeIds: uniqueAssignees,
           operationsReleaseAssigneeIds: uniqueAssignees,

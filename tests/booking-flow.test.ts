@@ -199,6 +199,13 @@ describe("Phase 3 booking and verified advance", () => {
       .toMatchObject({ payer: { name: "Updated invoice buyer", billingAddress: "Invoice billing address" } });
     await expect(saveInvoiceDraft(owner, draftUpdate)).rejects.toThrow("Invoice changed");
     booking = await (await dbmod.collection("bookings")).findOne({ _id: bookingId });
+    const latestDraft = await (await dbmod.collection("invoices")).findOne({ _id: draft._id });
+    await saveInvoiceDraft(owner, { ...draftUpdate, version: latestDraft.version,
+      lines: [{ ...draftUpdate.lines[0], unitPrice: "1" }] });
+    await expect(bookingApi.issueInvoice(owner, { bookingId, bookingVersion: booking.version })).rejects.toThrow("match");
+    const mismatched = await (await dbmod.collection("invoices")).findOne({ _id: draft._id });
+    await saveInvoiceDraft(owner, { ...draftUpdate, version: mismatched.version });
+    booking = await (await dbmod.collection("bookings")).findOne({ _id: bookingId });
     await bookingApi.issueInvoice(owner, {
       bookingId,
       bookingVersion: booking.version,

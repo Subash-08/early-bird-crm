@@ -1,3 +1,5 @@
+> Updated demo data: use [the 44-scenario guide](demo-scenario-matrix.md) or open `demo-scenario-matrix.html` in your browser. The old demo booking URLs below may have been replaced.
+
 # Complete manual acceptance guide — Owner, Sales and Operations
 
 > Start with `docs/manual-test-with-current-accounts.md` for the recommended run order using the current Owner, Sales and three Operations browser sessions. Use this document afterward for exhaustive rule-by-rule sign-off.

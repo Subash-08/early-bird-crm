@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { bookingStatusLabel } from "@/lib/booking-status-label";
 import { ArrowLeft, CheckCircle2, CircleDollarSign, Download, RefreshCw, ShieldCheck, Wallet, X } from "lucide-react";
 import { currencySchema, effectiveEntries, entryKinds } from "@/lib/settlement-domain";
 
@@ -34,12 +35,13 @@ export function Settlements({ s, q, reload, fail, bookingId = "" }: { s: Row; bo
   const [selectedId, setSelectedId] = useState(bookingId), [data, setData] = useState<Row | null>(null), [busy, setBusy] = useState(false), [loading, setLoading] = useState(false), [notice, setNotice] = useState("");
   const [tab, setTab] = useState(() => bookingId && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "refunds" ? "Refunds" : "Booking changes"), [form, setForm] = useState<"money" | "change" | "">("");
   const [reason, setReason] = useState("");
+  const [loadError, setLoadError] = useState("");
   const load = useCallback(async () => {
     if (!selectedId) return;
-    setLoading(true);
+    setLoading(true); setLoadError("");
     try { const r = await fetch(`/api/settlements/${encodeURIComponent(selectedId)}`, { cache: "no-store" }); const j = await r.json(); if (!r.ok) throw new Error(j.error); setData(j); }
-    catch (e) { setData(null); fail((e as Error).message); } finally { setLoading(false); }
-  }, [selectedId, fail]);
+    catch (e) { setData(null); setLoadError((e as Error).message.replace(/^\d{3}:\s*/, "")); } finally { setLoading(false); }
+  }, [selectedId]);
   useEffect(() => { void load(); }, [load]);
   const run = async (action: string, payload: Row) => {
     setBusy(true); setNotice("");
@@ -49,23 +51,44 @@ export function Settlements({ s, q, reload, fail, bookingId = "" }: { s: Row; bo
   const owner = s.actor.role === "owner";
   const canSubmit = !owner || s.staff.some((p: Row) => p.role === "owner" && p.status === "active" && p._id !== s.actor.id);
   if (!selectedId) return <section>
-    <div className="operations-hero settlement-hero"><div><h2>Trip changes and cancellations</h2><p>Open a booking to request or review a change to the accepted trip.</p></div><Wallet size={38}/></div>
-    <div className="settlement-bookings">{s.bookings.filter((b: Row) => `${b.bookingNumber} ${b.destination}`.toLowerCase().includes(q.toLowerCase())).map((b: Row) => <button className="panel settlement-booking" key={b._id} onClick={() => { setData(null); setTab("Booking changes"); setSelectedId(b._id); }}><div><strong>{b.bookingNumber}</strong><p>{b.destination}</p></div><span className="badge">{b.financialClosed ? "Financially closed" : b.status}</span></button>)}</div>
+    <div className="operations-hero settlement-hero"><div><h2>Trip changes and cancellations</h2><p>This list uses the same bookings and access as Bookings. Open a booking to request, review or track its changes.</p></div><Wallet size={38}/></div>
+    <div className="settlement-bookings">{s.bookings.filter((b: Row) => `${b.bookingNumber} ${b.destination}`.toLowerCase().includes(q.toLowerCase())).map((b: Row) => <button className="panel settlement-booking" key={b._id} onClick={() => { setData(null); setTab("Booking changes"); setSelectedId(b._id); }}><div><strong>{b.bookingNumber}</strong><p>{b.destination}</p><small>{b.changeSummary?.total ? b.changeSummary.total + " change request(s) · " + b.changeSummary.pending + " awaiting action" : "No change requests · Open to request a change"}</small></div><span className="badge">{b.financialClosed ? "Financially closed" : bookingStatusLabel(b.status)}</span></button>)}</div>
     {!s.bookings.length && <div className="empty-state"><Wallet/><h3>No bookings yet</h3><p>Accept a quotation and create its booking first.</p></div>}
   </section>;
   const b = data?.booking, t = data?.totals;
+  const pendingChange = data?.changes?.find((change: Row) => ["Pending review", "Awaiting customer"].includes(change.status));
+  const lead = s.staff.find((person: Row) => person._id === b?.salesAssigneeId);
   return <section>
-    {bookingId ? <Link className="button secondary" href={`/bookings/${encodeURIComponent(bookingId)}`}><ArrowLeft size={16}/> Back to booking</Link>
-      : <button className="button secondary" onClick={() => { setSelectedId(""); setForm(""); }}><ArrowLeft size={16}/> All bookings</button>}
-    {loading && <p role="status">Refreshing settlement…</p>}
-    {!data || !b ? <button className="button secondary" onClick={load}>Retry loading</button> : <>
-      <div className="section-title"><div><p className="eyebrow">{b.bookingNumber}</p><h2>{b.destination || "Booking changes"}</h2><p>{b.status}</p></div><button className="button secondary" onClick={load} disabled={busy || loading}><RefreshCw size={16}/> Refresh</button></div>
+    {!bookingId && <button className="button secondary" onClick={() => { setSelectedId(""); setForm(""); }}><ArrowLeft size={16}/> All bookings</button>}
+    {!data || !b ? <div className="panel changes-loading">
+      {loadError ? <><p role="alert">{loadError}</p><button type="button" className="button secondary" onClick={load} disabled={loading}>Try again</button></>
+        : <p role="status"><RefreshCw className="spin" size={18}/> Loading booking changes…</p>}
+    </div> : <>
+      <div className="section-title changes-page-head"><div><p className="eyebrow">{b.bookingNumber}</p><h2>{b.destination || "Booking changes"}</h2><p>{bookingStatusLabel(b.status)}</p></div><button className="button secondary" onClick={load} disabled={busy || loading}><RefreshCw size={16}/> Refresh</button></div>
+      <p>Request a trip change or cancellation, track the customer’s decision, and review refunds for this booking.</p>
+      {loading && <p role="status">Updating booking changes…</p>}
+      <div className="booking-record-links"><Link className="button secondary" href={`/bookings/${encodeURIComponent(b._id)}`}>Open booking</Link>
+        {b.quoteId && <Link className="button secondary" href={`/quotations/${encodeURIComponent(b.quoteId)}`}>View agreed quotation</Link>}</div>
       {notice && <p className="settlement-notice" role="status"><CheckCircle2 size={18}/>{notice}</p>}
       {b.paymentTracking !== false && <>
         {tab !== "Booking changes" && <div className="settlement-metrics">{[["Customer paid", t.receivedMinor], ["Still to collect", t.outstandingMinor], ["Refund still to pay", t.refundPendingMinor], ["Customer credit", t.customerCreditMinor]].map(([label, value]) => <article className="panel" key={String(label)}><small>{label}</small><strong>{money(Number(value), b.currency)}</strong></article>)}</div>}
-        <nav className="settlement-tabs" aria-label="Booking sections">{["Booking changes", "Refunds", "Overview", "Transactions"].map(name => <button key={name} className={tab === name ? "button primary" : "button secondary"} onClick={() => { setTab(name); setForm(""); }}>{name === "Overview" ? "Legacy balances" : name === "Transactions" ? "Legacy transactions" : name}</button>)}</nav>
+        <nav className="settlement-tabs changes-main-tabs" aria-label="Booking changes sections">{["Booking changes", "Refunds"].map(name => <button type="button" key={name} className={tab === name ? "button primary" : "button secondary"} onClick={() => { setTab(name); setForm(""); }}>{name === "Booking changes" ? "Changes & cancellation" : name}</button>)}
+          <details><summary>More options</summary><div className="booking-record-links">
+            <button type="button" className="button secondary" onClick={() => { setTab("Overview"); setForm(""); }}>Balance review</button>
+            <button type="button" className="button secondary" onClick={() => { setTab("Transactions"); setForm(""); }}>Financial history</button>
+          </div></details>
+        </nav>
       </>}
-      {!canSubmit && <p className="settlement-help"><ShieldCheck size={18}/> With one Owner, Sales submits a booking change and the Owner reviews it.</p>}
+      {tab === "Booking changes" && <section className="quote-next-step">
+        <div><b>{b.status === "Cancelled" ? "Trip cancelled" : b.financialClosed ? "Booking closed" : pendingChange?.status === "Pending review" ? "Waiting for Owner review" : pendingChange ? "Waiting for the customer" : canSubmit ? "Need to change this trip?" : "Review requests from Sales"}</b>
+          <p>{b.status === "Cancelled" ? "Open Refunds to review customer credit and any approved refund." :
+            b.financialClosed ? "Open Balance review under More options if an authorised Owner needs to reopen the booking." :
+            pendingChange?.status === "Pending review" ? "The Owner reviews this request before the customer confirms." :
+            pendingChange ? "Record whether the customer accepts the proposed change." :
+            canSubmit ? "Request a price/date change, partial cancellation or full cancellation below." :
+            `Ask ${lead?.name || "the assigned Sales person"} to submit the request. You can then approve or decline it here.`}</p>
+        </div>
+      </section>}
       {tab === "Overview" && <>
         <div className="panel settlement-section"><h3>What needs attention</h3>{data.blockers.length ? <ul>{data.blockers.map((item: string) => <li key={item}>{item}</li>)}</ul> : <p>All balances and required checks are resolved.</p>}
           {owner && <div className="settlement-actions"><Field label={b.financialClosed ? "Reason to reopen" : "Closing note"}><input value={reason} onChange={e => setReason(e.target.value)} placeholder="Explain the final review"/></Field><button className="button primary" disabled={busy || reason.trim().length < 3 || (!b.financialClosed && !!data.blockers.length)} onClick={() => run("settlement-close", { bookingId: b._id, version: b.version, reopen: !!b.financialClosed, reason })}>{b.financialClosed ? "Reopen settlement" : "Close financial settlement"}</button></div>}
@@ -78,7 +101,8 @@ export function Settlements({ s, q, reload, fail, bookingId = "" }: { s: Row; bo
           <h3>Customer refunds</h3>
           <p>Approve the refund against the customer’s credit, then record the amount after it is actually paid.</p>
           <p>Credit available to approve: <strong>{money(t.refundableMinor, b.currency)}</strong> · Approved and unpaid: <strong>{money(t.refundPendingMinor, b.currency)}</strong> · Refunded: <strong>{money(t.refundPaidMinor, b.currency)}</strong></p>
-          {!b.financialClosed && canSubmit && <button className="button primary" onClick={() => setForm("money")}>Record a refund request</button>}
+          {!b.financialClosed && canSubmit && (t.refundableMinor > 0 || t.refundPendingMinor > 0) && <button className="button primary" onClick={() => setForm("money")}>Record a refund request</button>}
+          {t.refundableMinor <= 0 && t.refundPendingMinor <= 0 && <p>No customer credit is available for a refund. Apply an agreed reduction or cancellation first if required.</p>}
           {form === "money" && <MoneyForm key={b._id} b={b} s={s} entries={data.entries} busy={busy} run={run} fail={fail} close={() => setForm("")} refundOnly defaultRefund={t.refundableMinor > 0 ? "Refund approved" : "Refund paid"} />}
         </div>
         {data.entries.filter((entry: Row) => entry.kind === "Refund approved" || entry.kind === "Refund paid").map((entry: Row) => (
@@ -98,9 +122,9 @@ export function Settlements({ s, q, reload, fail, bookingId = "" }: { s: Row; bo
         {data.entries.map((e: Row) => <article className="panel settlement-section" key={e._id}><div className="section-title"><div><h3>{e.kind} · {money(e.amountMinor, e.currency)}</h3><p>{e.reference} · {new Date(e.occurredAt).toLocaleDateString()} · {e.status}</p></div>{e.evidenceName && <a className="button secondary" href={`/api/documents/settlement/${encodeURIComponent(e._id)}`} target="_blank" rel="noreferrer"><Download size={16}/> Evidence</a>}</div><p>{e.reason}</p><small>Submitted by {e.submittedByName}{e.reviewedByName ? ` · Reviewed by ${e.reviewedByName}` : ""}</small>{e.decisionReason && <p>{e.decisionReason}</p>}{owner && e.status === "Pending review" && e.submittedById !== s.actor.id && <Review busy={busy} approve="Approve & record" submit={(decision, reason) => run("settlement-decide", { id: e._id, version: e.version, decision: decision ? "Posted" : "Rejected", reason })}/>}</article>)}
       </>}
       {tab === "Booking changes" && <>
-        {!b.financialClosed && b.status !== "Cancelled" && canSubmit && <button className="button primary" onClick={() => setForm("change")}>Request a change or cancellation</button>}
+        {!b.financialClosed && b.status !== "Cancelled" && canSubmit && !pendingChange && <button className="button primary" onClick={() => setForm("change")}>Request a change or cancellation</button>}
         {form === "change" && <ChangeForm b={b} s={s} busy={busy} run={run} close={() => setForm("")}/>}
-        {!data.changes.length && <div className="empty-state"><ShieldCheck/><h3>No changes requested</h3><p>The accepted quotation remains the original agreement.</p></div>}
+        {!data.changes.length && <div className="empty-state"><ShieldCheck/><h3>No changes yet</h3><p>{canSubmit ? "Choose Request a change or cancellation when the customer wants to update this trip." : "Requests from the assigned Sales staff will appear here for your review."}</p></div>}
         {data.changes.map((c: Row) => <article className="panel settlement-section" key={c._id}><h3>{c.kind} · {c.status}</h3><p>{c.description}</p><p>{money(c.previousTotalMinor, b.currency)} → {money(c.newTotalMinor, b.currency)}</p><p>Used services / deductions: {c.serviceUsage}</p><p>Supplier impact: {c.supplierImpact}</p><p>Reason: {c.reason}</p>{c.decisionReason && <p>Owner review: {c.decisionReason}</p>}
           {owner && c.status === "Pending review" && c.submittedById !== s.actor.id && <Review busy={busy} approve="Approve change" submit={(yes, reason) => run("change-decide", { id: c._id, version: c.version, decision: yes ? "Approved" : "Rejected", reason })}/>}
           {c.status === "Awaiting customer" && <Review busy={busy} approve="Customer accepted" reject="Customer declined" placeholder="Customer message or call reference" submit={(yes, reference) => run("change-confirm", { id: c._id, version: c.version, accepted: yes, reference, confirmedAt: new Date().toISOString() })}/>}
@@ -143,8 +167,8 @@ function MoneyForm({ b, s, entries, busy, run, close, fail, refundOnly = false, 
 function ChangeForm({ b, s, busy, run, close }: { b: Row; s: Row; busy: boolean; run: (action: string, data: Row) => Promise<boolean>; close: () => void }) {
   const [p, setP] = useState<Row>({ bookingId: b._id, commandId: crypto.randomUUID(), kind: "Amendment", reason: "", description: "", newTotal: String(b.totalMinor / 100), effectiveDate: localNow().slice(0,10), arrangementIds: [], segmentIds: [], travellerIds: [], serviceUsage: "", supplierImpact: "", newStart: "", newEnd: "" });
   const change = (key: string, value: any) => setP(v => ({ ...v, [key]: value }));
-  return <form className="panel settlement-section" onSubmit={e => { e.preventDefault(); void run("change-submit", p); }}><div className="section-title"><h3>Request a booking change</h3><button type="button" className="icon-button" aria-label="Close form" onClick={close}><X/></button></div><p>Owner approval comes first, then customer confirmation. The original quotation and invoice stay in history.</p><div className="settlement-form-grid">
-    <Field label="Change type"><select value={p.kind} onChange={e => { const kind = e.target.value; setP(prev => ({ ...prev, kind, newTotal: kind === "Full cancellation" ? "0" : String(b.totalMinor / 100), arrangementIds: [], segmentIds: [], travellerIds: [], newStart: "", newEnd: "" })); }}>{["Amendment", "Partial cancellation", "Full cancellation"].map(k => <option key={k}>{k}</option>)}</select></Field>
+  return <form className="panel settlement-section" onSubmit={e => { e.preventDefault(); void run("change-submit", { ...p, serviceUsage: p.serviceUsage.trim() || "No service usage recorded", supplierImpact: p.supplierImpact.trim() || "Supplier impact to be reviewed" }); }}><div className="section-title"><h3>Request a booking change</h3><button type="button" className="icon-button" aria-label="Close form" onClick={close}><X/></button></div><p>Owner approval comes first, then customer confirmation. The original quotation and invoice stay in history.</p><div className="settlement-form-grid">
+    <Field label="Change type"><select value={p.kind} onChange={e => { const kind = e.target.value; setP(prev => ({ ...prev, kind, newTotal: kind === "Full cancellation" ? "0" : String(b.totalMinor / 100), arrangementIds: [], segmentIds: [], travellerIds: [], newStart: "", newEnd: "" })); }}>{["Amendment", "Partial cancellation", "Full cancellation"].map(k => <option key={k} value={k}>{k === "Amendment" ? "Change trip details" : k === "Full cancellation" ? "Cancel entire trip" : "Cancel part of trip"}</option>)}</select></Field>
     <Field label={p.kind === "Full cancellation" ? `Total cancellation fee (${b.currency})` : `Revised booking total (${b.currency})`}><input required inputMode="decimal" value={p.newTotal} onChange={e => change("newTotal", e.target.value)}/></Field>
     <Field label="Effective date"><input required type="date" value={p.effectiveDate} onChange={e => change("effectiveDate", e.target.value)}/></Field>
     {p.kind === "Amendment" && <><Field label="New start date (optional)"><input type="date" value={p.newStart} onChange={e => change("newStart", e.target.value)}/></Field><Field label="New end date (optional)"><input type="date" value={p.newEnd} onChange={e => change("newEnd", e.target.value)}/></Field></>}
@@ -156,6 +180,6 @@ function ChangeForm({ b, s, busy, run, close }: { b: Row; s: Row; busy: boolean;
       difference > 0 ? `Estimated balance due: ${money(difference, b.currency)}.` : "No balance due based on verified payments."}</p>;
   })()}
   {p.kind !== "Full cancellation" && [["arrangementIds", "Affected supplier services", s.arrangements.filter((r: Row) => r.bookingId === b._id).map((r: Row) => ({ id: r._id, label: r.title || r.type || r.serviceType }))], ["segmentIds", "Affected trip legs", s.tripSegments.filter((r: Row) => r.bookingId === b._id).map((r: Row) => ({ id: r._id, label: r.title || `${r.from} to ${r.to}` }))], ["travellerIds", "Affected travellers", (b.travellers || []).filter((r: Row) => !r.cancelled).map((r: Row) => ({ id: r.id, label: r.name }))]].map(([key, label, rows]) => <fieldset key={String(key)} className="settlement-checks"><legend>{String(label)}</legend>{(rows as Row[]).length ? (rows as Row[]).map(r => <label key={r.id}><input type="checkbox" checked={p[String(key)].includes(r.id)} onChange={e => change(String(key), e.target.checked ? [...p[String(key)], r.id] : p[String(key)].filter((id: string) => id !== r.id))}/>{r.label}</label>) : <small>No items recorded.</small>}</fieldset>)}
-  {[ ["description", "What changes? (customer-facing)"], ["reason", "Why is this change needed?"], ["serviceUsage", "Services already used and customer deductions"], ["supplierImpact", "Supplier penalties / recovery expected / confirmation needed"] ].map(([key, label]) => <Field key={key} label={label}><textarea required minLength={3} value={p[key]} onChange={e => change(key, e.target.value)}/></Field>)}
+  {[ ["description", "What changes? (customer-facing)"], ["reason", "Why is this change needed?"], ["serviceUsage", "Services already used (optional)"], ["supplierImpact", "Supplier notes (optional)"] ].map(([key, label]) => <Field key={key} label={label}><textarea required={key === "description" || key === "reason"} minLength={p[key] ? 3 : undefined} value={p[key]} onChange={e => change(key, e.target.value)}/></Field>)}
   <button className="button primary" disabled={busy}>{busy ? "Saving…" : "Send change to Owner"}</button></form>;
 }

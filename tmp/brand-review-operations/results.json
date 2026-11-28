@@ -1,0 +1,131 @@
+{
+  "checks": [
+    {
+      "section": "dashboard",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": false
+    },
+    {
+      "section": "operations",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": false
+    },
+    {
+      "section": "tasks",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": false
+    },
+    {
+      "section": "attendance",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": false
+    },
+    {
+      "section": "notifications",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": false
+    },
+    {
+      "section": "reports",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": false
+    },
+    {
+      "section": "dashboard",
+      "width": 768,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "operations",
+      "width": 768,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "tasks",
+      "width": 768,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "attendance",
+      "width": 768,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "notifications",
+      "width": 768,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "reports",
+      "width": 768,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "dashboard",
+      "width": 1440,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "operations",
+      "width": 1440,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "tasks",
+      "width": 1440,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "attendance",
+      "width": 1440,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "notifications",
+      "width": 1440,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    },
+    {
+      "section": "reports",
+      "width": 1440,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "sidebarVisible": true
+    }
+  ],
+  "errors": []
+}

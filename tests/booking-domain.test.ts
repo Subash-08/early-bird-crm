@@ -43,7 +43,7 @@ describe("Phase 3 booking rules", () => {
     expect(result.success).toBe(false);
   });
 
-  it("uses exact minor units and requires reference or evidence", () => {
+  it("uses exact minor units with optional payment reference", () => {
     const parsed = paymentSubmissionSchema.parse({
       bookingId: "booking-1",
       amount: "1250.75",
@@ -59,6 +59,9 @@ describe("Phase 3 booking rules", () => {
     });
     expect(parsed.amountMinor).toBe(125075);
     expect(parsed.currency).toBe("INR");
+    const { amountMinor, ...input } = parsed;
+    void amountMinor;
+    expect(paymentSubmissionSchema.parse({ ...input, reference: "" }).reference).toBe("");
   });
 
   it("separates outstanding value and overpayment credit", () => {

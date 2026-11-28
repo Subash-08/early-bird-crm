@@ -18,3 +18,32 @@ Manual checks
 Verification
 
 The full suite passed 103 tests. Production build, TypeScript and lint passed. The generated no-tax PDF was rendered and inspected, with assertions that CGST, IGST and TCS labels were absent. An additional booking integration check covers inline payer persistence, stale saves and Sales denial.
+
+## Updated input and live preview
+
+The invoice now has one set of input fields with a read-only live preview beside it. On smaller screens the preview follows the inputs. All draft amounts use the same calculator.
+
+A draft may be saved while its total differs from the booking. Issuance is blocked until the invoice matches the agreed booking amount. Received and agreed booking balance refer to the booking's saved agreement. They change through the package/booking-change workflow and Owner payment verification.
+
+Booking tab switches ask before discarding unsaved invoice work. Refresh/close and navigation links also warn while dirty. Save invoice draft preserves work. Discard edits restores the last saved values.
+
+Payment reference and evidence are optional. Owner verification still controls whether a payment counts as received. Provided evidence and duplicate references keep their existing validation.
+
+Check manually
+
+1. Open EB-BK-2026-0002, Invoice. Change the price to 45339.84. Check the row, taxable amount and grand total in the live preview change together. Compare them to the separately labelled agreed booking balance.
+2. Save this work-in-progress draft, leave the tab and return. The saved draft should reappear. Issue must remain blocked until totals match the agreement.
+3. Make an unsaved edit and select Payments. Cancel the discard prompt and confirm the edit stays. Repeat and confirm discard, then return to Invoice and verify saved values.
+4. Restore the correct agreed amount or open Booking changes if the customer agreed to a new price. Preview saved PDF and check issuance.
+5. Record a payment without a reference or attachment. It should submit for Owner verification. Verify it and compare received/balance on the booking and customer profile.
+6. Check decimal quantities and prices, zero/invalid quantities, add/remove charge and note rows, GST/TCS changes, phone layout and unsaved navigation.
+
+## Price changes and cancel edits
+
+Cancel edits is now above the input panel and restores the last saved draft. Previously saved changes remain until edited and saved again. Issued invoices use the correction workflow.
+
+Changing billing text or redistributing charge rows does not require changing the quotation when the final agreed total stays the same. A different agreed total must be recorded in a revised quotation before invoice issue; after invoice issue or coordination starts, apply the booking change before accepting a matching revised package.
+
+Booking changes is used for date/price changes, partial cancellations and whole-trip cancellations. With one Owner, assigned Sales submits and Owner reviews, then staff records customer confirmation. Pending requests suppress duplicate submission. Refund recording becomes available when customer credit or an approved unpaid refund exists.
+
+The old Kerala sample has two alternatives: breakfast at INR 49,340, or breakfast and dinner at INR 52,750. Their difference is INR 3,410. Accepted quotation preview shows the chosen alternative. New seed labels use plain meal names.

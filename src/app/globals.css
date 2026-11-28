@@ -4187,3 +4187,54 @@ dialog.ops-drawer::backdrop {
 .invoice-editor .invoice-paper p { font-size: 13px; line-height: 1.5; }
 .invoice-paper-brand img { display: block; width: 100%; max-width: 300px; max-height: 130px; object-fit: contain; }
 .invoice-paper-brand a { display: block; margin-top: 8px; }
+
+.agreed-trip-details { padding: 16px; background: #f3f7fb; border: 1px solid #cbdbe7; border-radius: 12px; color: #172d43; }
+.agreed-trip-details details { margin-top: 12px; padding-top: 10px; border-top: 1px solid #d4dfe9; }
+.agreed-trip-details summary { cursor: pointer; font-weight: 700; }
+.agreed-trip-details p { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.5; }
+.trip-simple-overview { display: grid; gap: 16px; padding: 16px; }
+.optional-supplier-cost { padding: 12px; border: 1px solid #d4dfe9; border-radius: 8px; }
+
+.booking-list a.booking-card { text-decoration: none; color: inherit; }
+
+.changes-loading { margin-top: 16px; padding: 22px; }
+.changes-loading p { display: flex; gap: 8px; align-items: center; }
+.changes-main-tabs { margin-block: 18px; align-items: center; flex-wrap: wrap; }
+.changes-main-tabs details { margin-left: auto; padding: 8px; }
+.changes-main-tabs summary { cursor: pointer; font-weight: 650; color: #344f68; }
+.changes-main-tabs details[open] > div { margin-top: 10px; }
+.changes-page-head { margin-top: 16px; }
+@media(max-width:600px) {
+ .changes-main-tabs > button { flex: 1 1 140px; }
+ .changes-main-tabs details { margin-left: 0; width: 100%; }
+ .settlement-actions { flex-wrap: wrap; }
+ .settlement-actions .button { flex: 1 1 140px; }
+}
+
+.invoice-edit-preview-layout { display:grid; grid-template-columns:minmax(260px,.8fr) minmax(0,1.4fr); gap:22px; align-items:start; }
+.invoice-simple-inputs { display:grid; gap:12px; padding:16px; background:#f4f7fb; border:1px solid #cad9e7; border-radius:12px; min-width:0; }
+.invoice-edit-line { display:grid; gap:10px; padding:14px; border:1px solid #c9d8e4; border-radius:8px; background:white; }
+.invoice-preview-column { min-width:0; overflow:auto; }
+.invoice-live-preview,.invoice-document-fields { border:0; padding:0; margin:0; min-width:0; }
+.invoice-live-preview { pointer-events:none; }
+.invoice-live-preview :is(input,textarea,select):disabled { opacity:1; color:#172238; -webkit-text-fill-color:#172238; background:transparent; }
+.invoice-live-preview .invoice-paper-tools,.invoice-live-preview .invoice-paper a,.invoice-live-preview .invoice-paper-field > span,.invoice-live-preview select,.invoice-live-preview button { display:none; }
+.invoice-live-preview .invoice-paper { margin:0; }
+.invoice-live-preview .invoice-paper-table { min-width:560px; }
+@media(max-width:1100px){.invoice-edit-preview-layout{grid-template-columns:1fr;}}
+
+.invoice-edit-status { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; padding:14px; margin-bottom:16px; border:1px solid #c6d7e5; border-radius:10px; background:#eef5fa; }
+.invoice-edit-status p { margin:4px 0 0; }
+
+.booking-trip-actions { padding:16px; margin-block:14px; background:white; border:1px solid #c9d9e7; border-radius:12px; }
+.trip-date-fields { display:flex; gap:14px; flex-wrap:wrap; align-items:end; margin-top:14px; }
+.trip-date-fields label,.simple-complete-trip label { display:grid; gap:6px; }
+.simple-complete-trip { border-top:1px solid #d7e1eb; margin-top:18px; padding-top:14px; }
+.simple-complete-trip textarea { width:100%; min-height:80px; margin-bottom:12px; }
+.drawer-tabs details { padding:10px; }
+.drawer-tabs summary { cursor:pointer; font-weight:700; }
+@media(max-width:600px){.trip-date-fields>* {width:100%;}}
+
+.payment-register-row,.payment-currency-summary{padding:18px;margin-block:14px}.payment-register-row .booking-record-links{margin-top:14px}
+
+.payment-currency-summary .quote-metrics article{min-width:0;align-items:flex-start;flex-direction:column;gap:6px}.payment-currency-summary .quote-metrics b{font-size:clamp(16px,1.7vw,22px);overflow-wrap:anywhere}.payment-register-row{min-width:0;overflow-wrap:anywhere}

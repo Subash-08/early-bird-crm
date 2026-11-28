@@ -94,12 +94,6 @@ export const paymentSubmissionSchema = z
         path: ["amount"],
         message: "Enter an amount greater than zero.",
       });
-    if (!value.reference && !value.evidenceBase64)
-      ctx.addIssue({
-        code: "custom",
-        path: ["reference"],
-        message: "Add a transaction reference or private evidence file.",
-      });
     if (value.evidenceBase64 && !value.evidenceName)
       ctx.addIssue({
         code: "custom",
@@ -113,6 +107,7 @@ export const releaseSchema = z
     bookingId: z.string().min(1),
     version: z.number().int().positive(),
     coordinationMode: z.enum(["direct", "internal"]).default("internal"),
+    coordinatorId: z.string().max(160).optional(),
     operationsAssigneeIds: z.array(z.string().min(1)).max(20),
     overrideReason: text(2000),
   })

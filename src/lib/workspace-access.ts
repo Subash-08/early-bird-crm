@@ -2,7 +2,7 @@ import type { Actor } from "./domain";
 
 export const workspaceViews = [
   "dashboard", "enquiries", "customers", "quotations", "bookings", "operations",
-  "settlements", "tasks", "notifications", "reports", "imports", "invoice-settings",
+  "settlements", "payments", "tasks", "notifications", "reports", "imports", "invoice-settings",
   "package-templates", "staff", "attendance",
 ] as const;
 

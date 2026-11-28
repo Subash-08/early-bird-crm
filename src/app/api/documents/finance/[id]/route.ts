@@ -24,7 +24,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (!booking || (person.role !== "owner" && booking.salesAssigneeId !== person.id))
       throw new Error("403: Document is not assigned to you.");
     const query = new URL(request.url).searchParams;
-    let bytes = Buffer.from(document.bytes.buffer);
+    let bytes = document.storage === "snapshot" && document.snapshot
+      ? Buffer.from(await buildFinancialPdf(document.snapshot))
+      : Buffer.from(document.bytes.buffer);
     if (document.kind === "Invoice" && document.layoutVersion !== 3 && query.get("original") !== "1") {
       const invoice = await (await collection("invoices")).findOne(
         { org: person.org, bookingId: booking._id, documentId: id, status: "Issued" },

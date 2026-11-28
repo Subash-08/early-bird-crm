@@ -1,3 +1,5 @@
+import { replaceDemoScenarioMatrix } from "./demo-scenario-matrix";
+import { seedHeldPackage } from "./demo-held-package";
 import { client, collection, indexes, org } from "../src/server/db";
 import { seedBookedPackage } from "./demo-booked-package";
 import { resetDemoQuotations } from "./reset-demo-quotations";
@@ -73,6 +75,16 @@ async function main() {
     (await staff.findOne({ org: agency, role: "sales", status: "active" })) ||
     (await staff.findOne({ org: agency, role: "owner", status: "active" }));
   if (!assignee) throw new Error("Activate an Owner or Sales account before adding demo data.");
+  if (process.argv.includes("--replace-scenarios")) {
+    const owner = await staff.findOne({ org: agency, role: "owner", status: "active" });
+    if (!owner) throw new Error("Activate an Owner first.");
+    console.log(JSON.stringify(await replaceDemoScenarioMatrix(agency, assignee, owner, message => console.log(message))));
+    return;
+  }
+  if (await (await collection("demoBatches")).findOne({ _id: "scenario-matrix:" + agency, org: agency })) {
+    console.log("Expanded demo scenarios already installed. Use --replace-scenarios to reset them.");
+    return;
+  }
   if (process.argv.includes("--reset-quotations")) {
     const owner = await staff.findOne({ org: agency, role: "owner", status: "active" });
     if (!owner) throw new Error("Activate an Owner before resetting demo quotations.");
@@ -208,7 +220,10 @@ async function main() {
   );
 
   const owner = await staff.findOne({ org: agency, role: "owner", status: "active" });
-  if (owner) await seedBookedPackage(agency, assignee, owner);
+  if (owner) {
+    await seedBookedPackage(agency, assignee, owner);
+    await seedHeldPackage(agency, assignee, owner);
+  }
   console.log(owner ? "Kerala return trip (demo): revised package, draft invoice and two sample payments." : "Activate an Owner to include the booked package demo.");
   console.log(`Demo data ready for ${assignee.name}: ${fixtures.length} customers, ${fixtures.length} enquiries and ${fixtures.length - 1} tasks.`);
   console.log("The script is idempotent and never overwrites an existing demo record.");

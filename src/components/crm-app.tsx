@@ -7,8 +7,10 @@ import { alertDestination } from "@/lib/alert-destination";
 import { Dashboard } from "./dashboard";
 import type { workspaceOverview } from "@/server/overview";
 import { authClient } from "@/lib/auth-client";
+import { AgencyBrand } from "./agency-brand";
 import { Login } from "./login";
 import { quoteStatusLabel } from "@/lib/quote-status-label";
+import { bookingStatusLabel } from "@/lib/booking-status-label";
 import { CustomerDetailPage } from "./customer-detail-page";
 import { CustomerDocumentNumbers } from "./customer-document-numbers";
 import { formatFollowUpEvent, indiaInput, indiaIso, shortIndiaTime } from "@/lib/workspace-time";
@@ -21,7 +23,6 @@ import {
   Bell,
   UserCog,
   Upload,
-  Plane,
   Search,
   Plus,
   LogOut,
@@ -51,6 +52,7 @@ const RouteLoading = () => <section className="panel route-loading"><RefreshCw c
 const Quotations = dynamic(() => import("./quotations").then((module) => module.Quotations), { loading: RouteLoading });
 const LinkedQuote = dynamic(() => import("./quotations").then((module) => module.LinkedQuote), { loading: RouteLoading });
 const PackageTemplates = dynamic(() => import("./quotations").then((module) => module.PackageTemplates), { loading: RouteLoading });
+const BookingPayments = dynamic(() => import("./booking-payments").then((module) => module.BookingPayments), { loading: RouteLoading });
 const Bookings = dynamic(() => import("./bookings").then((module) => module.Bookings), { loading: RouteLoading });
 const Operations = dynamic(() => import("./operations").then((module) => module.Operations), { loading: RouteLoading });
 const Settlements = dynamic(() => import("./settlements").then((module) => module.Settlements), { loading: RouteLoading });
@@ -123,7 +125,7 @@ async function api(action: string, data: any = {}, more: any = {}) {
 }
 
 const navGroups: { title: string; views: View[] }[] = [
-  { title: "Travel desk", views: ["dashboard", "enquiries", "customers", "quotations", "bookings", "operations", "settlements"] },
+  { title: "Travel desk", views: ["dashboard", "enquiries", "customers", "quotations", "bookings", "operations", "settlements", "payments"] },
   { title: "Daily work", views: ["tasks", "attendance", "notifications", "reports"] },
   { title: "Agency setup", views: ["package-templates", "invoice-settings", "staff", "imports"] },
 ];
@@ -303,6 +305,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
             ["bookings", "Bookings", ClipboardCheck],
             ["operations", role === "operations" ? "My trips" : "Trip coordination", Route],
             ["settlements", "Booking changes", Wallet],
+            ["payments", "Payments", ReceiptText],
       ["tasks", "Tasks", CheckSquare],
       ["attendance", "Attendance", Clock3],
       ["notifications", "Notifications", Bell],
@@ -371,7 +374,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
   };
   const focusedLoading = isRecordWorkspace(view) && (snap.scope !== scope || (snap.recordId || "") !== recordId);
   const recordMissing = Boolean(recordId && (view === "tasks" ? !snap.tasks.length : !snap.bookings.length));
-  const searchable = view !== "dashboard" && !recordId && !activeCustomerId && !quoteId && view !== "package-templates";
+  const searchable = view !== "dashboard" && !recordId && !activeCustomerId && !quoteId && view !== "package-templates" && view !== "payments";
   const signOut = async () => {
     await authClient.signOut();
     location.reload();
@@ -380,12 +383,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
     <div className="app-shell" data-view={view}>
       {offline && <div className="connection-banner" role="alert">You are offline. Changes cannot be saved. Reconnect or call your coordinator.</div>}
       <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark">
-            <Plane />
-          </span>
-          <span>EarlyBird</span>
-        </div>
+        <div className="brand"><AgencyBrand /></div>
         <nav aria-label="Workspace navigation">
           {navGroups.map(({ title, views }) => {
             const items = views.flatMap((id) => nav.filter(([candidate]) => candidate === id));
@@ -435,7 +433,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
       </aside>
       <main className="workspace">
         <header className="topbar">
-          <span className="mobile-brand-mark"><Plane /></span>
+          <AgencyBrand compact className="page-brand" />
           <div>
             <p className="eyebrow">
               {new Date().toLocaleDateString("en-IN", {
@@ -517,7 +515,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
               and filters to narrow the list.
             </div>
           )}
-          {recordId && <button type="button" className="button secondary workspace-record-back" onClick={() => openView(view)}><ChevronLeft /> Back to {view === "operations" && role === "operations" ? "my trips" : view}</button>}
+          {recordId && <button type="button" className="button secondary workspace-record-back" onClick={() => view === "settlements" ? openView("bookings", recordId) : openView(view)}><ChevronLeft /> Back to {view === "operations" && role === "operations" ? "my trips" : view === "settlements" ? "booking" : view}</button>}
           {recordMissing && <section className="panel workspace-record-empty">
             <h2>{view === "tasks" ? "Task" : view === "operations" ? "Trip" : "Booking"} unavailable</h2>
             <p>This record may have moved, been removed, or been reassigned.</p>
@@ -539,7 +537,8 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
           {view === "operations" && !recordMissing && (
             <Operations key={recordId || "operations-list"} recordId={recordId} back={() => openView("operations")} s={snap} q={recordId ? "" : search} reload={load} fail={setError} />
           )}{" "}
-          {view === "settlements" && <Settlements key={recordId || "changes-list"} bookingId={recordId} s={snap} q={recordId ? "" : search} reload={load} fail={setError} />}
+          {view === "payments" && <BookingPayments actor={snap.actor} staff={snap.staff}/>}
+          {view === "settlements" && !recordMissing && <Settlements key={recordId || "changes-list"} bookingId={recordId} s={snap} q={recordId ? "" : search} reload={load} fail={setError} />}
           {view === "tasks" && !recordMissing && (
             <Tasks key={recordId || "tasks-list"} focused={Boolean(recordId)} s={snap} q={recordId ? "" : search} reload={load} fail={setError} />
           )}{" "}
@@ -660,10 +659,10 @@ const isPagedView = (view: View) => pagedViews.includes(view);
 const filterStatuses: Partial<Record<View, string[]>> = {
   customers: ["Ready", "Needs review"],
   enquiries: ["New", "Contacting", "Gathering details", "Quote requested", "Quote sent", "Won", "On hold", "Lost", "Needs review"],
-  quotations: ["Requested", "Draft", "Needs information", "Pending approval", "Approved", "Sent", "Changes requested", "Accepted", "Rejected", "Expired", "Superseded"],
-  bookings: ["Ready for coordination", "Awaiting advance", "Ready for operations release", "Pending confirmation", "Trip completed", "Cancelled"],
-  operations: ["Operations released", "In progress", "Trip completed", "Cancelled"],
-  settlements: ["Operations released", "Trip completed", "Cancelled"],
+  quotations: ["Requested", "Draft", "Needs information", "Pending approval", "Approved", "Sent", "On hold", "Changes requested", "Accepted", "Rejected", "Expired", "Superseded"],
+  bookings: ["Ready for coordination", "Awaiting advance", "Ready for operations release", "Pending confirmation", "In progress", "Trip completed", "Cancelled"],
+  operations: ["Pending confirmation", "In progress", "Trip completed", "Cancelled"],
+  settlements: ["Ready for coordination", "Awaiting advance", "Ready for operations release", "Pending confirmation", "In progress", "Trip completed", "Cancelled"],
   tasks: ["To do", "In progress", "Waiting", "Done", "Cancelled"],
   notifications: ["Unread", "Read"],
 };
@@ -690,7 +689,7 @@ function ListFiltersBar({
         <span>Status</span>
         <select value={value.status} onChange={(event) => update("status", event.target.value)}>
           <option value="">All statuses</option>
-          {(filterStatuses[view] || []).map((item) => <option key={item} value={item}>{view === "enquiries" && item === "Won" ? "Accepted" : view === "quotations" ? quoteStatusLabel(item) : item}</option>)}
+          {(filterStatuses[view] || []).map((item) => <option key={item} value={item}>{view === "enquiries" && item === "Won" ? "Accepted" : view === "quotations" ? quoteStatusLabel(item) : ["bookings", "operations", "settlements"].includes(view) ? bookingStatusLabel(item) : item}</option>)}
         </select>
       </label>
       {showAssignee && (

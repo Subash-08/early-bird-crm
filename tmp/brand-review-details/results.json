@@ -1,0 +1,34 @@
+{
+  "checks": [
+    {
+      "section": "quotations/demo%3Aearlybird%3Amatrix%3A03%3AA%3Aquote",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [],
+      "sidebarVisible": false
+    },
+    {
+      "section": "enquiries/demo%3Aearlybird%3Amatrix%3A03%3AA%3Aenquiry",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [],
+      "sidebarVisible": false
+    },
+    {
+      "section": "customers/demo%3Aearlybird%3Amatrix%3A03%3AA%3Acustomer",
+      "width": 390,
+      "overflow": false,
+      "font": "Manrope, \"Manrope Fallback\", system-ui, sans-serif",
+      "overflowElements": [],
+      "sidebarVisible": false
+    },
+    {
+      "section": "invoice-detail",
+      "width": 390,
+      "overflow": false
+    }
+  ],
+  "errors": []
+}
