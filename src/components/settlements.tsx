@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { travelDateRange } from "@/lib/workspace-time";
 import { bookingStatusLabel } from "@/lib/booking-status-label";
 import { ArrowLeft, CheckCircle2, CircleDollarSign, Download, RefreshCw, ShieldCheck, Wallet, X } from "lucide-react";
 import { currencySchema, effectiveEntries, entryKinds } from "@/lib/settlement-domain";
@@ -33,7 +34,8 @@ async function fileData(file: File | undefined) {
 
 export function Settlements({ s, q, reload, fail, bookingId = "" }: { s: Row; bookingId?: string; q: string; reload: () => Promise<void>; fail: (message: string) => void }) {
   const [selectedId, setSelectedId] = useState(bookingId), [data, setData] = useState<Row | null>(null), [busy, setBusy] = useState(false), [loading, setLoading] = useState(false), [notice, setNotice] = useState("");
-  const [tab, setTab] = useState(() => bookingId && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "refunds" ? "Refunds" : "Booking changes"), [form, setForm] = useState<"money" | "change" | "">("");
+  const [tab, setTab] = useState(() => bookingId && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "refunds" ? "Refunds" : "Booking changes"), [form, setForm] = useState<"money" | "change" | "dates" | "">(() =>
+    bookingId && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("change") === "dates" ? "dates" : "");
   const [reason, setReason] = useState("");
   const [loadError, setLoadError] = useState("");
   const load = useCallback(async () => {
@@ -58,6 +60,8 @@ export function Settlements({ s, q, reload, fail, bookingId = "" }: { s: Row; bo
   const b = data?.booking, t = data?.totals;
   const pendingChange = data?.changes?.find((change: Row) => ["Pending review", "Awaiting customer"].includes(change.status));
   const lead = s.staff.find((person: Row) => person._id === b?.salesAssigneeId);
+  const canRequestChange = Boolean(b && !b.financialClosed && b.status !== "Cancelled" && canSubmit && !pendingChange);
+  const changeFormOpen = canRequestChange && (form === "change" || form === "dates");
   return <section>
     {!bookingId && <button className="button secondary" onClick={() => { setSelectedId(""); setForm(""); }}><ArrowLeft size={16}/> All bookings</button>}
     {!data || !b ? <div className="panel changes-loading">
@@ -66,6 +70,7 @@ export function Settlements({ s, q, reload, fail, bookingId = "" }: { s: Row; bo
     </div> : <>
       <div className="section-title changes-page-head"><div><p className="eyebrow">{b.bookingNumber}</p><h2>{b.destination || "Booking changes"}</h2><p>{bookingStatusLabel(b.status)}</p></div><button className="button secondary" onClick={load} disabled={busy || loading}><RefreshCw size={16}/> Refresh</button></div>
       <p>Request a trip change or cancellation, track the customer’s decision, and review refunds for this booking.</p>
+      <p><b>Current travel dates</b> · {travelDateRange(b.serviceStart, b.serviceEnd)}</p>
       {loading && <p role="status">Updating booking changes…</p>}
       <div className="booking-record-links"><Link className="button secondary" href={`/bookings/${encodeURIComponent(b._id)}`}>Open booking</Link>
         {b.quoteId && <Link className="button secondary" href={`/quotations/${encodeURIComponent(b.quoteId)}`}>View agreed quotation</Link>}</div>
@@ -122,10 +127,21 @@ export function Settlements({ s, q, reload, fail, bookingId = "" }: { s: Row; bo
         {data.entries.map((e: Row) => <article className="panel settlement-section" key={e._id}><div className="section-title"><div><h3>{e.kind} · {money(e.amountMinor, e.currency)}</h3><p>{e.reference} · {new Date(e.occurredAt).toLocaleDateString()} · {e.status}</p></div>{e.evidenceName && <a className="button secondary" href={`/api/documents/settlement/${encodeURIComponent(e._id)}`} target="_blank" rel="noreferrer"><Download size={16}/> Evidence</a>}</div><p>{e.reason}</p><small>Submitted by {e.submittedByName}{e.reviewedByName ? ` · Reviewed by ${e.reviewedByName}` : ""}</small>{e.decisionReason && <p>{e.decisionReason}</p>}{owner && e.status === "Pending review" && e.submittedById !== s.actor.id && <Review busy={busy} approve="Approve & record" submit={(decision, reason) => run("settlement-decide", { id: e._id, version: e.version, decision: decision ? "Posted" : "Rejected", reason })}/>}</article>)}
       </>}
       {tab === "Booking changes" && <>
-        {!b.financialClosed && b.status !== "Cancelled" && canSubmit && !pendingChange && <button className="button primary" onClick={() => setForm("change")}>Request a change or cancellation</button>}
-        {form === "change" && <ChangeForm b={b} s={s} busy={busy} run={run} close={() => setForm("")}/>}
+        {owner && !pendingChange && !b.financialClosed && !["Cancelled", "Trip completed"].includes(b.status) && (b.serviceStart || b.serviceEnd) &&
+          <Link className="button secondary" href={"/bookings/" + encodeURIComponent(b._id) + "#booking-dates"}>Update confirmed dates in booking</Link>}
+        {canRequestChange && !changeFormOpen && <button className="button primary" onClick={() => setForm("change")}>Request a change or cancellation</button>}
+        {changeFormOpen && <ChangeForm b={b} s={s} busy={busy} run={run} datesFirst={form === "dates"} close={() => setForm("")}/>}
         {!data.changes.length && <div className="empty-state"><ShieldCheck/><h3>No changes yet</h3><p>{canSubmit ? "Choose Request a change or cancellation when the customer wants to update this trip." : "Requests from the assigned Sales staff will appear here for your review."}</p></div>}
-        {data.changes.map((c: Row) => <article className="panel settlement-section" key={c._id}><h3>{c.kind} · {c.status}</h3><p>{c.description}</p><p>{money(c.previousTotalMinor, b.currency)} → {money(c.newTotalMinor, b.currency)}</p><p>Used services / deductions: {c.serviceUsage}</p><p>Supplier impact: {c.supplierImpact}</p><p>Reason: {c.reason}</p>{c.decisionReason && <p>Owner review: {c.decisionReason}</p>}
+        {data.changes.map((c: Row) => <article className="panel settlement-section" key={c._id}><h3>{c.directDateUpdate ? "Dates updated by Owner" : c.kind} · {c.status}</h3><p>{c.description}</p>
+          {c.newStart && <dl className="detail-trip-fields">
+            <div><dt>Previous travel dates</dt><dd>{travelDateRange(c.previousStart, c.previousEnd)}</dd></div>
+            <div><dt>{c.status === "Applied" ? "Confirmed travel dates" : "Proposed travel dates"}</dt><dd>{travelDateRange(c.newStart, c.newEnd)}</dd></div>
+          </dl>}
+          {c.directDateUpdate ? <p>Recorded by {c.submittedByName} · Customer confirmation: {c.customerReference}</p> : <>
+            <p>{money(c.previousTotalMinor, b.currency)} → {money(c.newTotalMinor, b.currency)}</p>
+            <p>Used services / deductions: {c.serviceUsage}</p><p>Supplier impact: {c.supplierImpact}</p>
+          </>}
+          <p>Reason: {c.reason}</p>{c.decisionReason && <p>Owner review: {c.decisionReason}</p>}
           {owner && c.status === "Pending review" && c.submittedById !== s.actor.id && <Review busy={busy} approve="Approve change" submit={(yes, reason) => run("change-decide", { id: c._id, version: c.version, decision: yes ? "Approved" : "Rejected", reason })}/>}
           {c.status === "Awaiting customer" && <Review busy={busy} approve="Customer accepted" reject="Customer declined" placeholder="Customer message or call reference" submit={(yes, reference) => run("change-confirm", { id: c._id, version: c.version, accepted: yes, reference, confirmedAt: new Date().toISOString() })}/>}
           {c.status === "Applied" && <a className="button secondary" href={`/api/documents/adjustment/${encodeURIComponent(c._id)}`} target="_blank" rel="noreferrer"><Download size={16}/> Open printable adjustment</a>}
@@ -164,14 +180,20 @@ function MoneyForm({ b, s, entries, busy, run, close, fail, refundOnly = false, 
     <Field label="Reason or notes"><textarea required minLength={3} value={p.reason} onChange={e => change("reason", e.target.value)}/></Field><button className="button primary" disabled={busy}>{busy ? "Saving…" : "Send to Owner for review"}</button>
   </form>;
 }
-function ChangeForm({ b, s, busy, run, close }: { b: Row; s: Row; busy: boolean; run: (action: string, data: Row) => Promise<boolean>; close: () => void }) {
-  const [p, setP] = useState<Row>({ bookingId: b._id, commandId: crypto.randomUUID(), kind: "Amendment", reason: "", description: "", newTotal: String(b.totalMinor / 100), effectiveDate: localNow().slice(0,10), arrangementIds: [], segmentIds: [], travellerIds: [], serviceUsage: "", supplierImpact: "", newStart: "", newEnd: "" });
+function ChangeForm({ b, s, busy, run, close, datesFirst }: { datesFirst: boolean; b: Row; s: Row; busy: boolean; run: (action: string, data: Row) => Promise<boolean>; close: () => void }) {
+  const [p, setP] = useState<Row>({ bookingId: b._id, commandId: crypto.randomUUID(), kind: "Amendment", reason: "", description: "", newTotal: String(b.totalMinor / 100), effectiveDate: localNow().slice(0,10), arrangementIds: [], segmentIds: [], travellerIds: [], serviceUsage: "", supplierImpact: "", newStart: datesFirst ? b.serviceStart || "" : "", newEnd: datesFirst ? b.serviceEnd || "" : "" });
   const change = (key: string, value: any) => setP(v => ({ ...v, [key]: value }));
-  return <form className="panel settlement-section" onSubmit={e => { e.preventDefault(); void run("change-submit", { ...p, serviceUsage: p.serviceUsage.trim() || "No service usage recorded", supplierImpact: p.supplierImpact.trim() || "Supplier impact to be reviewed" }); }}><div className="section-title"><h3>Request a booking change</h3><button type="button" className="icon-button" aria-label="Close form" onClick={close}><X/></button></div><p>Owner approval comes first, then customer confirmation. The original quotation and invoice stay in history.</p><div className="settlement-form-grid">
+  const hasProposedDates = Boolean(p.newStart || p.newEnd);
+  const incompleteDates = (datesFirst || hasProposedDates) && p.kind === "Amendment" && (!p.newStart || !p.newEnd || p.newEnd < p.newStart);
+  const unchangedDates = datesFirst && p.kind === "Amendment" && p.newStart === b.serviceStart && p.newEnd === b.serviceEnd;
+  return <form className="panel settlement-section" onSubmit={e => { e.preventDefault(); if (incompleteDates || unchangedDates) return; void run("change-submit", { ...p, serviceUsage: p.serviceUsage.trim() || "No service usage recorded", supplierImpact: p.supplierImpact.trim() || "Supplier impact to be reviewed" }); }}><div className="section-title"><h3>{datesFirst ? "Request new travel dates" : "Request a booking change"}</h3><button type="button" className="icon-button" aria-label="Close form" onClick={close}><X/></button></div><p>Owner approval comes first, then customer confirmation. The original quotation and invoice stay in history.</p>
+  {datesFirst && <p className="settlement-help">Enter the proposed departure and return dates. Keep the booking total as shown if the price stays the same.</p>}
+  <div className="settlement-form-grid">
     <Field label="Change type"><select value={p.kind} onChange={e => { const kind = e.target.value; setP(prev => ({ ...prev, kind, newTotal: kind === "Full cancellation" ? "0" : String(b.totalMinor / 100), arrangementIds: [], segmentIds: [], travellerIds: [], newStart: "", newEnd: "" })); }}>{["Amendment", "Partial cancellation", "Full cancellation"].map(k => <option key={k} value={k}>{k === "Amendment" ? "Change trip details" : k === "Full cancellation" ? "Cancel entire trip" : "Cancel part of trip"}</option>)}</select></Field>
     <Field label={p.kind === "Full cancellation" ? `Total cancellation fee (${b.currency})` : `Revised booking total (${b.currency})`}><input required inputMode="decimal" value={p.newTotal} onChange={e => change("newTotal", e.target.value)}/></Field>
     <Field label="Effective date"><input required type="date" value={p.effectiveDate} onChange={e => change("effectiveDate", e.target.value)}/></Field>
-    {p.kind === "Amendment" && <><Field label="New start date (optional)"><input type="date" value={p.newStart} onChange={e => change("newStart", e.target.value)}/></Field><Field label="New end date (optional)"><input type="date" value={p.newEnd} onChange={e => change("newEnd", e.target.value)}/></Field></>}
+    {p.kind === "Amendment" && <><Field label={datesFirst ? "New departure date" : "New departure date (optional)"}><input type="date" required={datesFirst || hasProposedDates} value={p.newStart} onChange={e => change("newStart", e.target.value)}/></Field>
+      <Field label={datesFirst ? "New return date" : "New return date (optional)"}><input type="date" required={datesFirst || hasProposedDates} min={p.newStart || undefined} value={p.newEnd} onChange={e => change("newEnd", e.target.value)}/></Field></>}
   </div>
   {b.paymentTracking !== false && /^\d{1,9}(\.\d{1,2})?$/.test(p.newTotal) && (() => {
     const netReceived = Number(b.verifiedPaidMinor || 0) - Number(b.refundedMinor || 0);
@@ -181,5 +203,6 @@ function ChangeForm({ b, s, busy, run, close }: { b: Row; s: Row; busy: boolean;
   })()}
   {p.kind !== "Full cancellation" && [["arrangementIds", "Affected supplier services", s.arrangements.filter((r: Row) => r.bookingId === b._id).map((r: Row) => ({ id: r._id, label: r.title || r.type || r.serviceType }))], ["segmentIds", "Affected trip legs", s.tripSegments.filter((r: Row) => r.bookingId === b._id).map((r: Row) => ({ id: r._id, label: r.title || `${r.from} to ${r.to}` }))], ["travellerIds", "Affected travellers", (b.travellers || []).filter((r: Row) => !r.cancelled).map((r: Row) => ({ id: r.id, label: r.name }))]].map(([key, label, rows]) => <fieldset key={String(key)} className="settlement-checks"><legend>{String(label)}</legend>{(rows as Row[]).length ? (rows as Row[]).map(r => <label key={r.id}><input type="checkbox" checked={p[String(key)].includes(r.id)} onChange={e => change(String(key), e.target.checked ? [...p[String(key)], r.id] : p[String(key)].filter((id: string) => id !== r.id))}/>{r.label}</label>) : <small>No items recorded.</small>}</fieldset>)}
   {[ ["description", "What changes? (customer-facing)"], ["reason", "Why is this change needed?"], ["serviceUsage", "Services already used (optional)"], ["supplierImpact", "Supplier notes (optional)"] ].map(([key, label]) => <Field key={key} label={label}><textarea required={key === "description" || key === "reason"} minLength={p[key] ? 3 : undefined} value={p[key]} onChange={e => change(key, e.target.value)}/></Field>)}
-  <button className="button primary" disabled={busy}>{busy ? "Saving…" : "Send change to Owner"}</button></form>;
+  {unchangedDates && <p className="form-help">Change at least one date to send this request.</p>}
+  <button className="button primary" disabled={busy || incompleteDates || unchangedDates}>{busy ? "Saving…" : "Send change to Owner"}</button></form>;
 }

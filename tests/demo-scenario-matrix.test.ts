@@ -25,6 +25,35 @@ it("replaces demo-linked data, preserves unrelated records and scopes the paymen
  expect(await(await database.collection("customers")).countDocuments({org:"matrix",demoMatrix:true})).toBe(demoScenarioNames.length*2);
  const {bookingPaymentRegister}=await import("../src/server/booking-payments");
  const actor={id:"owner",authId:"owner",org:"matrix",role:"owner",name:"Owner"} as const;
+ const {enquiryQuoteWorkspace,saveQuote}=await import("../src/server/quotes");
+ const {optionAmounts,quoteOptionPrice}=await import("../src/lib/quote-domain");
+ const quoteId="demo:matrix:matrix:01:A:quote";
+ const drafts=await database.collection("quotes");
+ const seeded=await drafts.findOne({_id:quoteId});
+ const option=seeded!.content.options[0];
+ expect(option.totalMinor).toBeUndefined();
+ // Reproduce data created by the previous seed, including private cost.
+ const oldOption={...option,internalCost:"25000"};
+ await drafts.updateOne({_id:quoteId},{$set:{"content.options":[{...oldOption,...optionAmounts(oldOption)}]}});
+ const seller={...actor,id:"sales",role:"sales"} as const;
+ const workspace=await enquiryQuoteWorkspace(seller,quoteId);
+ expect(workspace.quote.content.options[0]).not.toHaveProperty("totalMinor");
+ expect(workspace.quote.content.options[0]).not.toHaveProperty("internalCost");
+ const draft={...workspace.quote.content,options:[{...workspace.quote.content.options[0],gstMode:"Included",gstRate:5}]};
+ await expect(saveQuote(seller,{...draft,options:[{...draft.options[0],gstRate:0}]},quoteId,workspace.quote.version))
+   .rejects.toThrow("Enter the GST percentage for this package");
+ await saveQuote(seller,draft,quoteId,workspace.quote.version);
+ const saved=(await enquiryQuoteWorkspace(actor,quoteId)).quote;
+ expect(saved.status).toBe("Draft");
+ expect(saved.version).toBe(workspace.quote.version+1);
+ expect(saved.content.options[0]).toMatchObject({gstMode:"Included",gstRate:5,internalCost:"25000"});
+ expect(quoteOptionPrice(saved.content.options[0]).totalMinor).toBe(5000000);
+ await expect(saveQuote(seller,draft,quoteId,workspace.quote.version)).rejects.toThrow("Quotation changed");
+ await saveQuote(actor,{...saved.content,options:[{...saved.content.options[0],gstMode:"Extra"}]},quoteId,saved.version);
+ const extra=(await enquiryQuoteWorkspace(actor,quoteId)).quote;
+ expect(quoteOptionPrice(extra.content.options[0]).totalMinor).toBe(5250000);
+ const approved=await drafts.findOne({org:"matrix",quoteNumber:"EB-Q-TEST-04A"});
+ expect(approved?.snapshot.content.options[0].totalMinor).toBeGreaterThan(0);
  const all=await bookingPaymentRegister(actor,new URLSearchParams());
  expect(all.rows).toHaveLength(20);expect(all.count).toBe(first.bookings);expect(all.totals[0].received).toBeGreaterThan(0);
  const hidden=await bookingPaymentRegister({...actor,id:"stranger",role:"sales"},new URLSearchParams());

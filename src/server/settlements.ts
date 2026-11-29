@@ -216,6 +216,16 @@ export async function confirmBookingChange(a: Actor, input: unknown) {
         travellers: updatedTravellers, ...(change.newStart ? { serviceStart: change.newStart, serviceEnd: change.newEnd } : {}),
         ...(full ? { status: "Cancelled", cancelledAt: now() } : {}), latestChangeId: change._id, settlementOutstanding: b.paymentTracking !== false,
       } }, { session: s });
+      if (change.newStart && b.enquiryId) {
+        await (await collection("enquiries")).updateOne(
+          { _id: b.enquiryId, org: a.org },
+          {
+            $set: { dateMode: "Exact", departure: change.newStart, returnDate: change.newEnd, updatedAt: now() },
+            $inc: { version: 1 },
+          },
+          { session: s },
+        );
+      }
       if (full || partial) {
         const af = { org: a.org, bookingId: b._id, ...(full ? {} : { _id: { $in: change.arrangementIds } }) };
         const sf = { org: a.org, bookingId: b._id, status: { $nin: ["Completed", "In progress"] }, ...(full ? {} : { _id: { $in: change.segmentIds } }) };

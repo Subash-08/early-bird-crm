@@ -307,17 +307,18 @@ export function LinkedQuote({ quoteId, actor }: {
   const [details, setDetails] = useState<{ quote: Row; customer: Row | null; enquiry: Row | null; quoteTemplates: Row[]; booking: Row | null } | null>(null);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [toast, setToast] = useState<{ kind: "error" | "success"; message: string } | null>(null);
   useEffect(() => {
     let active = true;
     fetch(`/api/crm?resource=enquiry-quote&id=${encodeURIComponent(quoteId)}`, { cache: "no-store" }).then(async (response) => {
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Could not open the quote.");
-      if (active) { setDetails(body); setBusy(false); }
+      if (active) { setDetails(body); setLoadError(""); setBusy(false); }
     }).catch((reason) => {
       if (active) {
         setDetails(null);
-        setError(reason.message || "Could not open the quote.");
+        setLoadError(reason.message || "Could not open the quote.");
         setBusy(false);
       }
     });
@@ -332,11 +333,17 @@ export function LinkedQuote({ quoteId, actor }: {
         window.scrollTo(0, 0);
       }}><ArrowLeft /> Back to quotations</button>
     </header>
-    {!current ? <p role={error ? "alert" : "status"}>{error || "Loading quotation…"}</p> :
+    {toast && <div className={'toast quote-toast ' + toast.kind}>
+      <span role={toast.kind === "error" ? "alert" : "status"}>{toast.message}</span>
+      <button type="button" aria-label="Dismiss notification" onClick={() => setToast(null)}><X size={16} /></button>
+    </div>}
+    {!current ? <p role={loadError ? "alert" : "status"}>{loadError || "Loading quotation…"}</p> :
       <QuoteDetail key={`${current.quote._id}:${current.quote.version}`} s={{ actor, quoteTemplates: current.quoteTemplates }}
-        q={current.quote} customer={current.customer} enquiry={current.enquiry} booking={current.booking} busy={busy} error={error}
-        run={async (action: () => Promise<unknown>, destination?: "quotation" | "booking") => {
-          setBusy(true); setError("");
+        q={current.quote} customer={current.customer} enquiry={current.enquiry} booking={current.booking} busy={busy}
+        run={async (action: () => Promise<unknown>, destination?: "quotation" | "booking", successMessage?: string) => {
+          if (busy) return false;
+          setBusy(true);
+          setToast(null);
           try {
             const result = await action();
             if (destination === "quotation" && typeof result === "string") openQuotation(result);
@@ -344,12 +351,16 @@ export function LinkedQuote({ quoteId, actor }: {
               window.history.pushState(null, "", `/bookings/${encodeURIComponent(result)}`);
               window.scrollTo(0, 0);
             } else {
-              if (result && typeof result === "object" && "bookingError" in result) setError(String(result.bookingError));
+              if (result && typeof result === "object" && "bookingError" in result) {
+                setToast({ kind: "error", message: String(result.bookingError) });
+              } else if (successMessage) {
+                setToast({ kind: "success", message: successMessage });
+              }
               setRevision((value) => value + 1);
             }
             return true;
           } catch (reason) {
-            setError(reason instanceof Error ? reason.message : "Could not save the quote.");
+            setToast({ kind: "error", message: reason instanceof Error ? reason.message : "Could not update the quotation." });
             setBusy(false);
             return false;
           }
@@ -459,7 +470,7 @@ export function PackageTemplates({ actor }: { actor: { role: string } }) {
   </section>;
 }
 
-function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any) {
+function QuoteDetail({ s, q, customer, enquiry, booking, busy, run }: any) {
   const editable =
     s.actor.role !== "operations" &&
     ["Requested", "Needs information", "Draft"].includes(q.status);
@@ -485,7 +496,11 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
   };
   const [template, setTemplate] = useState("");
   const dirty = JSON.stringify(content) !== JSON.stringify({ ...defaultContent(), ...q.content });
-  const save = () => run(() => api("quote-save", content, { id: q._id, version: q.version }));
+  const save = () => run(
+    () => api("quote-save", content, { id: q._id, version: q.version }),
+    undefined,
+    "Quotation draft saved.",
+  );
   const action = (name: string, data: any) =>
     run(() => api(name, data), name === "quote-revise" ? "quotation" : name === "booking-create" ? "booking" : undefined);
   const recordReply = (data: any) => {
@@ -501,7 +516,6 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run, error }: any
   };
   return (
     <>
-      {error && <p className="form-error" role="alert">{error}</p>}
       {q.revisionReason && <div className="info-note"><div><b>What changed</b><p>{q.revisionReason}</p>
         {!!q.changedSections?.length && <p>{q.changedSections.join(" · ")}</p>}
         {q.createdFromId && <Link href={`/quotations/${encodeURIComponent(q.createdFromId)}`}>View previous version</Link>}</div></div>}

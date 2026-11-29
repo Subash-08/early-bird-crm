@@ -41,7 +41,7 @@ describe("Phase 5 live database workflows", () => {
     await service.saveConfirmedBookingDates(sales,{bookingId,version:1,startDate:"2026-12-01",endDate:"2026-12-04"});
     const dated = await bookings.findOne({_id:bookingId});
     expect(dated).toMatchObject({serviceStart:"2026-12-01",serviceEnd:"2026-12-04"});
-    await expect(service.saveConfirmedBookingDates(owner,{bookingId,version:dated!.version,startDate:"2026-12-02",endDate:"2026-12-05"})).rejects.toThrow("Booking changes");
+    await expect(service.saveConfirmedBookingDates(sales,{bookingId,version:dated!.version,startDate:"2026-12-02",endDate:"2026-12-05"})).rejects.toThrow("Booking changes");
     await expect(ops.completeTrip(sales,{bookingId,version:dated!.version,manual:true,note:"Trip finished"})).rejects.toThrow("Owner confirmation");
     await expect(ops.completeTrip(owner,{bookingId,version:dated!.version,manual:true,note:""})).rejects.toThrow("completion note");
     await expect(ops.completeTrip(owner,{bookingId,version:dated!.version,manual:true,note:"Trip finished"})).rejects.toThrow("Review pending payments");
@@ -51,6 +51,88 @@ describe("Phase 5 live database workflows", () => {
     const cancelledId = await fixture();
     await bookings.updateOne({_id:cancelledId},{$set:{status:"Cancelled"}});
     await expect(ops.completeTrip(owner,{bookingId:cancelledId,version:1,manual:true,note:"Trip finished"})).rejects.toThrow("cancelled");
+  });
+
+  it("keeps long travel windows separate from the agreed itinerary and applies date changes only on acceptance", async () => {
+    const bookingId = await fixture();
+    const bookings = await db.collection("bookings");
+    const enquiries = await db.collection("enquiries");
+    const enquiryId = "enquiry-" + bookingId;
+    const itinerary = { tripDays: 4, tripNights: 3 };
+    await enquiries.insertOne({ _id: enquiryId, org: owner.org, version: 1, dateMode: "Unknown" });
+    await bookings.updateOne({ _id: bookingId }, { $set: {
+      enquiryId, status: "Pending confirmation", serviceStart: "", serviceEnd: "",
+      agreementSnapshot: { content: itinerary },
+    } });
+    const { saveConfirmedBookingDates } = await import("../src/server/bookings");
+    await saveConfirmedBookingDates(sales, { bookingId, version: 1, startDate: "2026-12-03", endDate: "2026-12-13" });
+    const proposal = {
+      bookingId, commandId: command(), kind: "Amendment", reason: "Customer extended personal stay",
+      description: "Change the return date only", serviceUsage: "No change to services", supplierImpact: "No change to supplier commitments", newTotal: "1000", effectiveDate: "2026-11-29",
+      newStart: "2026-12-03", newEnd: "2026-12-15",
+    };
+    await expect(api.submitBookingChange(sales, { ...proposal, newEnd: "" })).rejects.toThrow("Choose both new dates");
+    await expect(api.submitBookingChange(sales, { ...proposal, newEnd: "2026-12-02" })).rejects.toThrow("Choose both new dates");
+    await expect(api.submitBookingChange(owner, proposal)).rejects.toThrow("ask Sales");
+    const first = (await api.submitBookingChange(sales, proposal))!;
+    await api.decideBookingChange(owner, { id: first, version: 1, decision: "Approved", reason: "Dates checked" });
+    expect(await bookings.findOne({ _id: bookingId })).toMatchObject({ serviceEnd: "2026-12-13" });
+    await api.confirmBookingChange(sales, { id: first, version: 2, accepted: false, reference: "Customer declined by phone", confirmedAt: stamp });
+    expect(await enquiries.findOne({ _id: enquiryId })).toMatchObject({ returnDate: "2026-12-13" });
+    const second = (await api.submitBookingChange(sales, { ...proposal, commandId: command() }))!;
+    await api.decideBookingChange(owner, { id: second, version: 1, decision: "Approved", reason: "Dates checked" });
+    await api.confirmBookingChange(sales, { id: second, version: 2, accepted: true, reference: "Customer confirmed by phone", confirmedAt: stamp });
+    expect(await bookings.findOne({ _id: bookingId })).toMatchObject({
+      serviceStart: "2026-12-03", serviceEnd: "2026-12-15", totalMinor: 100000, agreementSnapshot: { content: itinerary },
+    });
+    expect(await enquiries.findOne({ _id: enquiryId })).toMatchObject({ dateMode: "Exact", departure: "2026-12-03", returnDate: "2026-12-15" });
+    expect((await api.settlementView(owner, bookingId)).changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: "Applied", previousEnd: "2026-12-13", newEnd: "2026-12-15" }),
+      expect.objectContaining({ status: "Customer declined" }),
+    ]));
+  });
+
+  it("allows only the Owner to apply confirmed dates directly and records the before and after dates", async () => {
+    const bookingId = await fixture();
+    const bookings = await db.collection("bookings");
+    const enquiries = await db.collection("enquiries");
+    const enquiryId = "direct-date-" + bookingId;
+    await enquiries.insertOne({ _id: enquiryId, org: owner.org, version: 1 });
+    await bookings.updateOne({ _id: bookingId }, { $set: { enquiryId, status: "Pending confirmation", invoiceStatus: "Issued" } });
+    const { saveConfirmedBookingDates } = await import("../src/server/bookings");
+    const update = {
+      bookingId, version: 1, startDate: "2026-01-02", endDate: "2026-01-05",
+      reason: "Customer changed travel plans", customerReference: "Customer confirmed by phone",
+    };
+    await expect(saveConfirmedBookingDates(sales, update)).rejects.toThrow("request new dates");
+    await expect(saveConfirmedBookingDates(owner, { ...update, customerReference: "" })).rejects.toThrow("how the customer confirmed");
+    await expect(saveConfirmedBookingDates(owner, { ...update, startDate: "2026-01-01", endDate: "2026-01-03" })).rejects.toThrow("at least one");
+    const pending = (await api.submitBookingChange(sales, {
+      bookingId, commandId: command(), kind: "Amendment", effectiveDate: "2026-01-01",
+      reason: update.reason, description: "New date proposal", newTotal: "1000",
+      newStart: update.startDate, newEnd: update.endDate, serviceUsage: "No services used", supplierImpact: "No impact",
+    }))!;
+    const waiting = (await bookings.findOne({ _id: bookingId }))!;
+    await expect(saveConfirmedBookingDates(owner, { ...update, version: waiting.version })).rejects.toThrow("pending");
+    await api.decideBookingChange(owner, { id: pending, version: 1, decision: "Rejected", reason: "Prefer to record confirmed dates directly" });
+    const before = (await bookings.findOne({ _id: bookingId }))!;
+    await expect(saveConfirmedBookingDates(owner, update)).rejects.toThrow("409");
+    await saveConfirmedBookingDates(owner, { ...update, version: before.version });
+    expect(await bookings.findOne({ _id: bookingId })).toMatchObject({
+      serviceStart: update.startDate, serviceEnd: update.endDate, invoiceStatus: "Issued", totalMinor: before.totalMinor,
+      agreementSnapshot: before.agreementSnapshot, travelDatesConfirmedById: owner.id,
+    });
+    expect(await enquiries.findOne({ _id: enquiryId })).toMatchObject({ departure: update.startDate, returnDate: update.endDate });
+    const history = (await api.settlementView(sales, bookingId)).changes.filter(change => change.directDateUpdate);
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({
+      status: "Applied", previousStart: "2026-01-01", previousEnd: "2026-01-03",
+      newStart: update.startDate, newEnd: update.endDate, customerReference: update.customerReference,
+    });
+    expect(await (await db.collection("notifications")).findOne({ org: owner.org, recordId: bookingId, recipient: sales.id,
+      title: "Travel dates updated by the Owner. Review trip arrangements." })).not.toBeNull();
+    await bookings.updateOne({ _id: bookingId }, { $set: { financialClosed: true } });
+    await expect(saveConfirmedBookingDates(owner, update)).rejects.toThrow(/closed/i);
   });
 
   it("blocks other roles, other assignments, other agencies and self-review", async () => {

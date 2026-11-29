@@ -1565,6 +1565,25 @@ button.table-row:hover {
   color: #ac4031;
   border: 1px solid #f2cec6;
 }
+.toast.quote-toast {
+  max-width: min(430px, calc(100vw - 32px));
+  right: 16px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.toast.quote-toast.success {
+  background: #ecf8f1;
+  color: #19603d;
+  border: 1px solid #bcdcc9;
+}
+.toast.quote-toast button {
+  display: grid;
+  place-items: center;
+  min-width: 36px;
+  min-height: 36px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
 .toast button {
   border: 0;
   background: transparent;

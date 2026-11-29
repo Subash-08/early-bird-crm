@@ -120,6 +120,20 @@ export function requestGaps(e: Row) {
   return gaps;
 }
 
+// Older demo drafts stored calculated snapshot amounts alongside editable inputs.
+function editableQuoteContent(stored: NonNullable<Row["content"]>) {
+  const content = structuredClone(stored);
+  delete content.advanceAmountMinor;
+  for (const option of content.options || []) {
+    for (const key of [
+      "unitPriceMinor", "discountMinor", "taxAmountMinor", "internalCostMinor",
+      "subtotalMinor", "totalMinor", "estimatedMarginMinor",
+    ]) delete option[key];
+  }
+  for (const extra of content.optionalExtras || []) delete extra.priceMinor;
+  return content;
+}
+
 export async function enquiryQuoteWorkspace(a: Actor, quoteId: string) {
   const q = await quoteAccess(a, quoteId, undefined, true);
   const [enquiry, customer, quoteTemplates, booking] = await Promise.all([
@@ -130,11 +144,15 @@ export async function enquiryQuoteWorkspace(a: Actor, quoteId: string) {
       : [],
     q.status === "Accepted" ? (await collection("bookings")).findOne({ quoteId: q._id, org: a.org }, { projection: { bookingNumber: 1, status: 1, salesAssigneeId: 1, invoiceStatus: 1, operationsReleased: 1, financialClosed: 1 } }) : null,
   ]);
+  const quote = publicQuoteForRole(q, a.role);
+  if (q.content && ["Requested", "Needs information", "Draft"].includes(q.status)) {
+    quote.content = editableQuoteContent(quote.content);
+  }
   const canOpenBooking = Boolean(booking && (a.role === "owner" || booking.salesAssigneeId === a.id));
   const invoice = booking && canOpenBooking
     ? await (await collection("invoices")).findOne({ org: a.org, bookingId: booking._id, status: "Issued" }, { projection: { documentId: 1, invoiceNumber: 1 } })
     : null;
-  return { quote: publicQuoteForRole(q, a.role), enquiry, customer, quoteTemplates, booking: booking && { _id: booking._id, bookingNumber: booking.bookingNumber, status: booking.status, canOpen: canOpenBooking, invoice, requiresBookingChange: booking.invoiceStatus === "Issued" || Boolean(booking.operationsReleased || booking.financialClosed) || booking.status === "Cancelled", canRevisePackage: !booking.financialClosed && !["Cancelled", "Trip completed"].includes(booking.status) } };
+  return { quote, enquiry, customer, quoteTemplates, booking: booking && { _id: booking._id, bookingNumber: booking.bookingNumber, status: booking.status, canOpen: canOpenBooking, invoice, requiresBookingChange: booking.invoiceStatus === "Issued" || Boolean(booking.operationsReleased || booking.financialClosed) || booking.status === "Cancelled", canRevisePackage: !booking.financialClosed && !["Cancelled", "Trip completed"].includes(booking.status) } };
 }
 
 function reusablePackage(content: QuoteContent): QuoteContent {
@@ -474,7 +492,7 @@ export async function approveQuote(a: Actor, input: unknown) {
     const q = await quoteAccess(a, p.quoteId, s);
     if (q.status !== "Draft")
       throw new Error("Save the quotation as a draft before approval.");
-    const content = quoteContentSchema.parse(q.content);
+    const content = quoteContentSchema.parse(editableQuoteContent(q.content));
     assertApproverReady(content);
     const options = content.options.map((o) => ({ ...o, ...optionAmounts(o) }));
     const optionalExtras = content.optionalExtras.map((x) => ({
@@ -653,36 +671,10 @@ export async function reviseQuote(a: Actor, input: unknown) {
     }
     const next = id(),
       quoteVersion = (latest?.quoteVersion || q.quoteVersion) + 1,
-      raw = structuredClone(q.content || q.snapshot?.content);
+      raw = editableQuoteContent(q.content || q.snapshot?.content);
     if(booked?.serviceStart && booked?.serviceEnd){
       raw.dateScope="Exact";raw.startDate=booked.serviceStart;raw.endDate=booked.serviceEnd;raw.dateLabel="";
     }
-    delete raw.advanceAmountMinor;
-    raw.options = (raw.options || []).map((o: any) => {
-      const {
-        unitPriceMinor,
-        discountMinor,
-        taxAmountMinor,
-        internalCostMinor,
-        subtotalMinor,
-        totalMinor,
-        estimatedMarginMinor,
-        ...clean
-      } = o;
-      void unitPriceMinor;
-      void discountMinor;
-      void taxAmountMinor;
-      void internalCostMinor;
-      void subtotalMinor;
-      void totalMinor;
-      void estimatedMarginMinor;
-      return clean;
-    });
-    raw.optionalExtras = (raw.optionalExtras || []).map((x: any) => {
-      const { priceMinor, ...clean } = x;
-      void priceMinor;
-      return clean;
-    });
     const content = quoteContentSchema.parse(raw);
     await (
       await collection("quotes")

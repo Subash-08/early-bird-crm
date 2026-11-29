@@ -24,7 +24,7 @@ export function Operations({s,q,reload,fail,recordId=""}:any){
   {!!booking.travellers?.filter((person:any)=>!person.cancelled).length&&<section className="simple-trip-travellers"><h3>Travellers</h3>{booking.travellers.filter((person:any)=>!person.cancelled).map((person:any,index:number)=><p key={person.id||index}><b>{person.name||"Name to confirm"}</b>{person.lead&&person.phone&&<> · {person.phone}</>}</p>)}</section>}
   <AgreedTripDetails booking={booking}/>
   {!isOperations&&<>
-   <p className="form-help">Update hotels, transfers and the day-by-day plan in the quotation. Approve and record customer acceptance of the revision to update this trip. Price/date changes after invoice issue or coordination use Booking changes first.</p>
+   <p className="form-help">Update hotels, transfers and the day-by-day plan in the quotation. Approve and record customer acceptance of the revision to update this trip. Use Booking changes for agreed price changes. {s.actor.role === "owner" ? "Update the confirmed travel dates below." : "Request changes to confirmed travel dates below."}</p>
    <div className="booking-record-links"><Link className="button secondary" href={`/bookings/${encodeURIComponent(booking._id)}`}>Open booking, invoice and payments</Link><Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}`}>Changes & cancellation</Link></div>
    <BookingTripActions key={booking.version} booking={booking} actor={s.actor} busy={busy} run={run} pendingMinor={booking.pendingPaymentMinor||0}/>
   </>}

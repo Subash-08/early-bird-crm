@@ -24,3 +24,16 @@ export function formatFollowUpEvent(event: string) {
     return `Follow-up: ${format(before)} → ${format(after)}`;
   });
 }
+
+export function travelDateRange(start?: string, end?: string) {
+  const format = (value?: string) => {
+    if (!value || !Number.isFinite(Date.parse(value))) return "";
+    return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "Asia/Kolkata" }).format(new Date(value));
+  };
+  const departure = format(start);
+  const arrival = format(end);
+  if (!departure && !arrival) return "Dates to confirm";
+  if (!departure) return "Departure to confirm · " + arrival;
+  if (!arrival) return departure + " · Return to confirm";
+  return departure === arrival ? departure : departure + " to " + arrival;
+}

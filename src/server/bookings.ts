@@ -1,3 +1,4 @@
+import { indiaInput } from "@/lib/workspace-time";
 import { invoiceFromQuote } from "@/lib/quote-invoice";
 import { Binary, type ClientSession } from "mongodb";
 import { z } from "zod";
@@ -286,24 +287,52 @@ export async function saveConfirmedBookingDates(a: Actor, input: unknown) {
   const p = z.object({
     bookingId: z.string().min(1), version: z.number().int().positive(),
     startDate: z.iso.date(), endDate: z.iso.date(),
+    reason: z.string().trim().max(1000).optional(),
+    customerReference: z.string().trim().max(500).optional(),
   }).strict().refine(value => value.endDate >= value.startDate, "Return date must be on or after departure.").parse(input);
   return transact(async session => {
     const booking = await bookingAccess(a, p.bookingId, session);
     if (["Cancelled", "Trip completed"].includes(booking.status)) throw new Error("This trip is closed.");
-    if (booking.serviceStart || booking.serviceEnd) throw new Error("Use Booking changes to update already confirmed dates.");
-    if (booking.packageChangePending || await (await collection("bookingChanges")).findOne({
+    if (booking.financialClosed) throw new Error("This booking is financially closed.");
+    const updating = Boolean(booking.serviceStart || booking.serviceEnd);
+    if (updating) {
+      if (a.role !== "owner") throw new Error("Use Booking changes to request new dates.");
+      if (!p.reason || p.reason.length < 3) throw new Error("Enter why the travel dates changed.");
+      if (!p.customerReference || p.customerReference.length < 3) throw new Error("Enter how the customer confirmed the new dates.");
+      if (p.startDate === booking.serviceStart && p.endDate === booking.serviceEnd) throw new Error("Change at least one travel date.");
+    }
+    const changes = await collection("bookingChanges");
+    if (booking.packageChangePending || await changes.findOne({
       org: a.org, bookingId: booking._id, status: { $in: ["Pending review", "Awaiting customer"] },
     }, { session, projection: { _id: 1 } })) throw new Error("Resolve the pending package or booking change before setting dates.");
+    const timestamp = now();
     const result = await (await collection("bookings")).updateOne({ _id: booking._id, org: a.org, version: p.version },
-      { $set: { serviceStart: p.startDate, serviceEnd: p.endDate, travelDatesConfirmedAt: now(), travelDatesConfirmedById: a.id, updatedAt: now() }, $inc: { version: 1 } }, { session });
+      { $set: {
+        serviceStart: p.startDate, serviceEnd: p.endDate, travelDatesConfirmedAt: timestamp,
+        travelDatesConfirmedById: a.id, updatedAt: timestamp,
+      }, $inc: { version: 1 } }, { session });
     if (!result.matchedCount) throw new Error("409: Booking changed. Refresh before saving dates.");
+    if (updating) {
+      await changes.insertOne({
+        _id: id(), org: a.org, version: 1, bookingId: booking._id,
+        kind: "Amendment", status: "Applied", directDateUpdate: true,
+        description: "The Owner recorded the customer’s confirmed travel dates.",
+        reason: p.reason, customerReference: p.customerReference,
+        previousStart: booking.serviceStart || "", previousEnd: booking.serviceEnd || "",
+        newStart: p.startDate, newEnd: p.endDate,
+        previousTotalMinor: booking.totalMinor, newTotalMinor: booking.totalMinor,
+        effectiveDate: indiaInput(timestamp).slice(0, 10),
+        submittedById: a.id, submittedByName: a.name, recordedById: a.id,
+        createdAt: timestamp, appliedAt: timestamp, customerConfirmedAt: timestamp,
+      }, { session });
+    }
     if (booking.enquiryId) await (await collection("enquiries")).updateOne(
       { _id: booking.enquiryId, org: a.org },
       { $set: { dateMode: "Exact", departure: p.startDate, returnDate: p.endDate, updatedAt: now() }, $inc: { version: 1 } }, { session });
-    await audit(a, booking._id, `Travel dates confirmed: ${p.startDate} to ${p.endDate}`, session);
+    await audit(a, booking._id, `Travel dates ${updating ? "updated by Owner" : "confirmed"}: ${p.startDate} to ${p.endDate}`, session);
     const recipients = new Set([booking.ownerId, booking.salesAssigneeId, booking.operationsCoordinatorId, ...(booking.operationsAssigneeIds || [])].filter(Boolean));
     recipients.delete(a.id);
-    for (const recipient of recipients) await notify(a, recipient, `booking-dates:${booking._id}:${p.version}:${recipient}`, "Travel dates confirmed. Review trip arrangements.", booking._id, session);
+    for (const recipient of recipients) await notify(a, recipient, `booking-dates:${booking._id}:${p.version}:${recipient}`, updating ? "Travel dates updated by the Owner. Review trip arrangements." : "Travel dates confirmed. Review trip arrangements.", booking._id, session);
     return booking._id;
   });
 }

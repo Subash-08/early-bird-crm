@@ -1,12 +1,14 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { shortIndiaTime } from "@/lib/workspace-time";
+import { shortIndiaTime, travelDateRange } from "@/lib/workspace-time";
 
 export function BookingTripActions({ booking, actor, busy, run, pendingMinor = 0, openPayments }: any) {
   const [editing, setEditing] = useState(false);
   const [start, setStart] = useState(booking.serviceStart || "");
   const [end, setEnd] = useState(booking.serviceEnd || "");
+  const [dateReason, setDateReason] = useState("");
+  const [dateReference, setDateReference] = useState("");
   const [finishing, setFinishing] = useState(false);
   const [note, setNote] = useState("");
   const [confirmOutstanding, setConfirmOutstanding] = useState(false);
@@ -16,21 +18,46 @@ export function BookingTripActions({ booking, actor, busy, run, pendingMinor = 0
   const money = (amount:number) => new Intl.NumberFormat("en-IN",{style:"currency",currency:booking.currency || "INR"}).format(amount/100);
   const [error, setError] = useState("");
   const terminal = ["Cancelled", "Trip completed"].includes(booking.status) || booking.financialClosed;
+  const hasDates = Boolean(booking.serviceStart || booking.serviceEnd);
+  const directUpdate = hasDates && actor.role === "owner";
+  const unchanged = start === booking.serviceStart && end === booking.serviceEnd;
+  const dateChangeUrl = "/settlements/" + encodeURIComponent(booking._id) + "?change=dates";
+  const packageContent = booking.agreementSnapshot?.content || booking.tripPlan;
+  const packageDays = packageContent?.tripDays || packageContent?.itinerary?.length;
+  const travelDays = start && end && end >= start ? (Date.parse(end) - Date.parse(start)) / 86_400_000 + 1 : 0;
   return <section className="booking-trip-actions" id="booking-dates">
     <h3>Travel dates</h3>
-    <p>{booking.serviceStart ? `${booking.serviceStart} to ${booking.serviceEnd || "To confirm"}` : "Add the dates here when the customer confirms them. Quotation dates can stay undecided."}</p>
-    {!terminal && <button type="button" className="button secondary" onClick={() => { setEditing(!editing); setError(""); }}>
-      {editing ? "Cancel date edits" : booking.serviceStart ? "Change dates" : "Add confirmed dates"}
-    </button>}
-    {editing && !terminal && <div className="trip-date-fields">
-      <label>Departure date<input type="date" value={start} onChange={e => setStart(e.target.value)}/></label>
-      <label>Return date<input type="date" min={start || undefined} value={end} onChange={e => setEnd(e.target.value)}/></label>
-      {booking.serviceStart ? <p>Existing confirmed dates are changed through <Link href={`/settlements/${encodeURIComponent(booking._id)}`}>Booking changes</Link>.</p>
-        : <button type="button" className="button primary" disabled={busy || !start || !end || end < start} onClick={async () => {
-          setError("");
-          if (await run("booking-dates", { bookingId: booking._id, version: booking.version, startDate: start, endDate: end }, false)) setEditing(false);
-        }}>Save confirmed dates</button>}
-    </div>}
+    <p>{hasDates ? travelDateRange(booking.serviceStart, booking.serviceEnd) : "Add the dates here when the customer confirms them. Quotation dates can stay undecided."}</p>
+    {Boolean(packageDays && travelDays > packageDays) && <p className="form-help">These travel dates span {travelDays} days. The agreed itinerary covers {packageDays}. If the agency will arrange additional days, revise the quotation.</p>}
+    {!terminal && (hasDates && !directUpdate
+      ? <Link className="button secondary" href={dateChangeUrl}>Request a date change</Link>
+      : <button type="button" className="button secondary" disabled={busy} aria-expanded={editing} onClick={() => {
+        setEditing(!editing);
+        setStart(booking.serviceStart || "");
+        setEnd(booking.serviceEnd || "");
+        setDateReason("");
+        setDateReference("");
+      }}>{editing ? "Cancel date edits" : directUpdate ? "Update confirmed dates" : "Add confirmed dates"}</button>)}
+    {editing && !terminal && (!hasDates || directUpdate) && <form className="trip-date-fields" onSubmit={async event => {
+      event.preventDefault();
+      setError("");
+      const saved = await run("booking-dates", {
+        bookingId: booking._id, version: booking.version, startDate: start, endDate: end,
+        ...(directUpdate ? { reason: dateReason, customerReference: dateReference } : {}),
+      }, false);
+      if (saved) setEditing(false);
+    }}>
+      <label>Departure date<input type="date" required value={start} onChange={e => setStart(e.target.value)}/></label>
+      <label>Return date<input type="date" required min={start || undefined} value={end} onChange={e => setEnd(e.target.value)}/></label>
+      {directUpdate && <>
+        <label>Reason for date change<input required minLength={3} maxLength={1000} value={dateReason} onChange={e => setDateReason(e.target.value)}/></label>
+        <label>Customer confirmation reference<input required minLength={3} maxLength={500} value={dateReference} onChange={e => setDateReference(e.target.value)} placeholder="e.g. Customer confirmed by phone"/></label>
+      </>}
+      <button type="submit" className="button primary" disabled={busy || !start || !end || end < start ||
+        (directUpdate && (unchanged || dateReason.trim().length < 3 || dateReference.trim().length < 3))}>
+        {busy ? "Saving dates…" : directUpdate ? "Save new dates" : "Save confirmed dates"}
+      </button>
+    </form>}
     {booking.status === "Trip completed" && <p role="status"><b>Trip completed</b> · {shortIndiaTime(booking.tripCompletedAt)}{booking.tripCompletionNote && <><br/>{booking.tripCompletionNote}</>}</p>}
     {actor.role === "owner" && !terminal && <div className="simple-complete-trip">
       <h3>Has the trip finished?</h3>
