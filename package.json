@@ -14,6 +14,7 @@
     "test": "vitest run",
     "test:phase5": "vitest run tests/settlement-domain.test.ts tests/settlement-flow.test.ts",
     "test:smoke": "tsx scripts/smoke-phase5.ts",
+    "test:navigation": "tsx scripts/smoke-navigation.mjs",
     "pdf:sample": "tsx scripts/render-sample-quote.ts",
     "pdf:finance-sample": "tsx scripts/render-sample-financial.ts",
     "pdf:operations-sample": "tsx scripts/render-sample-operations.ts",

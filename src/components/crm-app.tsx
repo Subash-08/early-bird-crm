@@ -150,7 +150,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
   const [pathWorkspace, pathRecord] = pathname.split("/").filter(Boolean);
   let pathRecordId = pathWorkspace && isRecordWorkspace(pathWorkspace) ? pathRecord || "" : "";
   try { pathRecordId = decodeURIComponent(pathRecordId); } catch { /* Invalid IDs show the not-found state. */ }
-  const workspaceRequest = useRef<AbortController | null>(null);
+  const workspaceRequest = useRef<object | null>(null);
   const openingAlert = useRef(false);
   const moreDialog = useRef<HTMLDialogElement>(null);
   const moreTrigger = useRef<HTMLButtonElement>(null);
@@ -169,9 +169,8 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
   const scope = activeCustomerId || quoteId || view === "package-templates" ? "shell" : view;
   const recordId = pathWorkspace === view ? pathRecordId : "";
   const load = useCallback(async () => {
-    workspaceRequest.current?.abort();
-    const controller = new AbortController();
-    workspaceRequest.current = controller;
+    const request = {};
+    workspaceRequest.current = request;
     try {
       const params = new URLSearchParams({
         scope,
@@ -185,8 +184,8 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
         from: listFilters.from,
         to: listFilters.to,
       });
-      const r = await fetch(`/api/crm?${params}`, { cache: "no-store", signal: controller.signal });
-      if (controller.signal.aborted) return;
+      const r = await fetch(`/api/crm?${params}`, { cache: "no-store" });
+      if (workspaceRequest.current !== request) return;
       if (r.status === 401) {
         setSnap(null);
         return;
@@ -201,15 +200,15 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
         return;
       }
       const j = await r.json();
-      if (controller.signal.aborted) return;
+      if (workspaceRequest.current !== request) return;
       if (!r.ok) throw new Error(j.error);
       setSnap(j);
     } catch (e) {
-      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Could not load workspace");
+      if (workspaceRequest.current === request) setError(e instanceof Error ? e.message : "Could not load workspace");
     } finally {
-      if (workspaceRequest.current === controller) {
+      if (workspaceRequest.current === request) {
         workspaceRequest.current = null;
-        if (!controller.signal.aborted) setLoading(false);
+        setLoading(false);
       }
     }
   }, [debouncedSearch, listFilters, recordId, router, scope, view]);
@@ -256,7 +255,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
     window.addEventListener("online", connection);
     window.addEventListener("offline", connection);
     return () => {
-      workspaceRequest.current?.abort();
+      workspaceRequest.current = null;
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);

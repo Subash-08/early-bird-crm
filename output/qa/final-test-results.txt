@@ -1,0 +1,58 @@
+
+ RUN  v3.2.7 D:/AI/earlybird-travel-crm
+
+ ✓ tests/reminder-backlog.test.ts (3 tests) 40838ms
+   ✓ reaches past 500 task, booking and refund reminders and preserves existing work when rerun  34307ms
+ ✓ tests/quote-flow.test.ts (9 tests) 30833ms
+   ✓ quotation workflow integration > persists request, approval, PDF, sharing and exact-option acceptance  3499ms
+   ✓ quotation workflow integration > seeds one repeat trip, revises the booked package and keeps verified money on the same booking  3989ms
+   ✓ quotation workflow integration > shares a package without dates or prices and requires a priced revision for booking  485ms
+   ✓ quotation workflow integration > refreshes development quotations twice without duplicating a customer, booking, or payment  10579ms
+ ✓ tests/service-voucher.test.ts (1 test) 15003ms
+   ✓ issues and revises customer vouchers after partial payment while keeping previous copies  8228ms
+ ✓ tests/settlement-flow.test.ts (18 tests) 15325ms
+   ✓ Phase 5 live database workflows > keeps long travel windows separate from the agreed itinerary and applies date changes only on acceptance  375ms
+   ✓ Phase 5 live database workflows > handles cancellation, partial refunds, independent recovery, and safe closure  858ms
+   ✓ Phase 5 live database workflows > lets the Owner cancel, record a partial refund and restore travel without removing the payout  349ms
+   ✓ Phase 5 live database workflows > sets up the refund during cancellation and restores after its full payout  380ms
+   ✓ Phase 5 live database workflows > reviews late payments on a cancelled booking without reopening the trip or issuing an invoice  621ms
+ ✓ tests/booking-flow.test.ts (4 tests) 14725ms
+   ✓ Phase 3 booking and verified advance > converts once, blocks partial release, verifies remaining advance and releases one checklist  4205ms
+ ✓ tests/admin-reports-flow.test.ts (11 tests) 13814ms
+   ✓ administration completion and reports > lists and streams CRM register data within each role and applied filter  333ms
+   ✓ administration completion and reports > restricts document numbers to authorized editors and supports clearing them  589ms
+   ✓ administration completion and reports > exports all filtered enquiries with the same India-time and role scope as the list  839ms
+   ✓ administration completion and reports > renders an Owner-only invoice-settings sample without issuing or numbering an invoice  2986ms
+ ✓ tests/operations-flow.test.ts (1 test) 9344ms
+   ✓ Phase 4 arrangements and trip execution > coordinates confirmations, blocks schedule conflicts, limits drivers and completes safely  1611ms
+ ✓ tests/list-summary-flow.test.ts (5 tests) 10485ms
+   ✓ reconciles report and payment totals by currency without double-counting reserved refunds  1714ms
+ ✓ tests/demo-scenario-matrix.test.ts (1 test) 11445ms
+   ✓ replaces demo-linked data, preserves unrelated records and scopes the payment register  4740ms
+ ✓ tests/attendance-flow.test.ts (6 tests) 7345ms
+ ✓ tests/access-request-flow.test.ts (3 tests) 6461ms
+ ✓ tests/auth-session-persistence.test.ts (2 tests) 3924ms
+   ✓ remembered authentication session > keeps the cookie valid when a new auth server instance starts  305ms
+ ✓ tests/quote-cover.test.ts (1 test) 915ms
+   ✓ stores a development cover on disk and keeps only its reference in MongoDB  913ms
+ ✓ tests/attendance-domain.test.ts (4 tests) 28ms
+ ✓ tests/quote-domain.test.ts (12 tests) 34ms
+ ✓ tests/invoice-domain.test.ts (4 tests) 30ms
+ ✓ tests/package-document.test.ts (5 tests) 28ms
+ ✓ tests/booking-domain.test.ts (5 tests) 12ms
+ ✓ tests/domain.test.ts (10 tests) 17ms
+ ✓ tests/workspace-time.test.ts (2 tests) 20ms
+ ✓ tests/operations-domain.test.ts (5 tests) 13ms
+ ✓ tests/quote-invoice.test.ts (3 tests) 11ms
+ ✓ tests/public-error.test.ts (2 tests) 11ms
+ ✓ tests/db-retry.test.ts (1 test) 10ms
+ ✓ tests/settlement-domain.test.ts (5 tests) 8ms
+ ✓ tests/demo-package-data.test.ts (1 test) 6ms
+ ✓ tests/workspace-access.test.ts (2 tests) 4ms
+ ✓ tests/login-feedback.test.ts (1 test) 3ms
+
+ Test Files  28 passed (28)
+      Tests  127 passed (127)
+   Start at  14:59:59
+   Duration  206.49s (transform 2.08s, setup 0ms, collect 14.89s, tests 180.69s, environment 9ms, prepare 4.55s)
+

@@ -176,3 +176,7 @@ The cancellation refund preview wraps at narrow widths and its confirmation cont
 ## Workflow and performance follow-up
 
 See docs/workflow-optimization-update.md for the approved cancellation, quotation, reminder, demo and mobile workflow changes. Booking lists skip unused financial history, and record lists show role-scoped customer names alongside references.
+
+Workspace AbortError correction uses request identity and ignores stale completions. Final automated suite passed 127 tests. Dedicated native Back warning acceptance still needs follow-up, as documented in workflow-optimization-update.md.
+
+Navigation acceptance follow-up passed in mobile Chromium for enquiry and quotation Back, refund notification links, and the full role smoke. See npm run test:navigation and docs/workflow-optimization-update.md. Physical-device/staging checks remain.

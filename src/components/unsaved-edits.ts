@@ -37,7 +37,9 @@ export function useUnsavedEdits(dirty: boolean) {
       if (target.pathname + target.search === location.pathname + location.search) return;
       if (!confirmDiscardEdits()) event.preventDefault();
     }
+    let traversalAccepted = false;
     function traverse(event: PopStateEvent) {
+      if (traversalAccepted) { traversalAccepted = false; return; }
       const previous = new URL(href);
       if (previous.pathname + previous.search === location.pathname + location.search || confirmDiscardEdits()) return;
       // Prevent Next's popstate handler from replacing the still-mounted editor.
@@ -45,10 +47,22 @@ export function useUnsavedEdits(dirty: boolean) {
       History.prototype.pushState.call(window.history, historyState, "", href);
     }
 
+    // Navigation API fires before an App Router traversal can unmount this editor.
+    const navigation = (window as Window & { navigation?: EventTarget }).navigation;
+    function navigate(event: Event) {
+      const traversal = event as Event & { navigationType?: string; destination?: { url?: string } };
+      if (traversal.navigationType !== "traverse" || !event.cancelable || !drafts.has(id)) return;
+      const destination = traversal.destination?.url;
+      if (!destination || destination === location.href) return;
+      if (confirmDiscardEdits()) traversalAccepted = true;
+      else event.preventDefault();
+    }
+    navigation?.addEventListener("navigate", navigate);
     window.addEventListener("beforeunload", unload);
     window.addEventListener("popstate", traverse, true);
     document.addEventListener("click", click, true);
     return () => {
+      navigation?.removeEventListener("navigate", navigate);
       drafts.delete(id);
       window.removeEventListener("beforeunload", unload);
       window.removeEventListener("popstate", traverse, true);

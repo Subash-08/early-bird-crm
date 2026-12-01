@@ -16,7 +16,7 @@ Booking, quotation, trip coordination, booking changes, payments and Overview us
 
 - Booking lists skip payment and invoice histories. The detail page still loads both, with independent reads running together.
 - Booking detail reuses the page's name lookup. Customer-name search runs in the scoped list queries. Quotation summary reads run concurrently.
-- A newer workspace request cancels the obsolete browser request. Role checks and private cache rules remain enforced on the server.
+- A newer workspace request ignores obsolete responses and errors. Navigation cleanup invalidates the old request without raising an AbortError. Role checks and private cache rules remain enforced on the server.
 - Due reminders use indexed batches and persisted progress so a later run can continue the backlog. Apply database indexes during staging setup.
 
 ## Manual checks
@@ -30,3 +30,21 @@ Booking, quotation, trip coordination, booking changes, payments and Overview us
 ## Remaining release checks
 
 Use staging to validate the scheduled reminder worker, monitoring and backup restoration. Confirm the actual cover upload storage configuration if enabled. Check the main flows on Android Chrome and iOS Safari. No production deployment or existing booking mutation is part of this change.
+
+## Verification results
+
+- All 127 automated tests passed in 28 files with a serial run using temporary MongoDB on drive D.
+- TypeScript, lint and production build passed after the workspace AbortError fix.
+- Mobile Chromium displayed a long customer name on booking, quotation, enquiry, trip coordination and booking change detail pages without page overflow at 320 pixels.
+- Customer-name search and suppression of outdated request responses passed browser checks.
+- Refund notifications opened the exact booking and Refunds tab. Same-booking tab links worked.
+- Mobile Chromium browser Back passed for enquiry edits and quotation text still in its inline editor. Declining kept edited values and accepting returned to the list. The Navigation API prevents the browser traversal before the editor unmounts, with popstate and unload fallbacks for other browsers.
+- The updated Owner/Sales/Operations browser smoke passed, including mobile navigation, supplier bill review, payment submission, reports, cross-role access rejection, offline status and login outage wording. Run npm run test:smoke after a build. Run npm run test:navigation to repeat draft protection and refund alert tests.
+
+Workspace cleanup no longer calls AbortController.abort. It invalidates the current request, and handlers ignore stale responses and errors. An obsolete network request can finish in the background.
+
+Demo fixture code was updated. Existing development and production databases were not reseeded. Apply indexes with the normal database setup during staging rollout.
+
+## Navigation acceptance follow-up
+
+The final browser pass on 1 December 2026 resolved the two previous verification gaps. Changes in a focused quotation input are now registered as unsaved even before blur. Staging checks on Android Chrome and iOS Safari, scheduler monitoring and backup restoration remain release tasks.

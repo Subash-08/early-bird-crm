@@ -1430,7 +1430,9 @@ type InlineQuoteField = {
 function QuotePreview({ q, content: rawContent, customer, editSection, proofUrl, updateContent, templateMode }: any) {
   const [activeField, setActiveField] = useState<string | null>(null);
   const [input, setInput] = useState("");
+  const [initialInput, setInitialInput] = useState("");
   const editable = Boolean(updateContent);
+  useUnsavedEdits(editable && activeField !== null && input !== initialInput);
   function inline(id: string, { label, value, set, type = "text", fallback }: InlineQuoteField) {
     const text = String(value ?? "");
     if (!editable) return type === "rich" ? <FormattedQuoteText value={text} /> : text || fallback;
@@ -1442,7 +1444,7 @@ function QuotePreview({ q, content: rawContent, customer, editSection, proofUrl,
         if (event.key === "Enter") event.currentTarget.blur();
         if (event.key === "Escape") { event.preventDefault(); setActiveField(null); }
       }} />;
-    const startEditing = () => { setInput(text); setActiveField(id); };
+    const startEditing = () => { setInput(text); setInitialInput(text); setActiveField(id); };
     if (type === "rich" && text) return <div className="quote-inline-prose quote-inline-value" role="button"
       tabIndex={0} aria-label={`Edit ${label}`} onClick={startEditing}
       onKeyDown={event => {

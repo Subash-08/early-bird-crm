@@ -109,7 +109,9 @@ async function main() {
     await expect(more.getByRole("button", { name: "Booking changes" })).toBeVisible();
     await salesSession.page.screenshot({ path: "output/qa/phase5-sales-mobile-more.png" });
     await more.getByRole("button", { name: "Booking changes" }).click();
-    await salesSession.page.getByRole("button", { name: /EB-DEMO-0001.*Demo Search Customer/ }).click();
+    const allBookings = salesSession.page.getByRole("button", { name: "All bookings", exact: true });
+    if (await allBookings.count()) await allBookings.click();
+    await salesSession.page.getByRole("button", { name: /EB-DEMO-0001/ }).click();
     await salesSession.page.getByRole("button", { name: "Request a change or cancellation" }).click();
     if (await salesSession.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) throw new Error("Mobile layout has horizontal overflow.");
     await salesSession.page.screenshot({ path: "output/qa/phase5-sales-mobile.png", fullPage: true });
@@ -149,3 +151,4 @@ async function main() {
   } finally { await browser?.close(); server?.kill(); await (await database.client()).close(); await replica.stop(); }
 }
 main().catch(e => { console.error(e instanceof Error ? e.message : "Smoke check failed"); process.exitCode = 1; });
+
