@@ -12,7 +12,7 @@ export function bookingFinanceLookups(org: string, bookingField: string): Docume
       } },
     ] } },
     { $lookup: { from: "settlementEntries", localField: bookingField, foreignField: "bookingId", as: "bookingRefunds", pipeline: [
-      { $match: { org, bookingId: { $type: "string" }, status: "Posted", kind: { $in: ["Refund approved", "Refund paid", "Reversal"] } } },
+      { $match: { org, bookingId: { $type: "string" }, status: "Posted", kind: { $in: ["Refund approved", "Refund paid", "Refund released", "Reversal"] } } },
       { $project: { kind: 1, status: 1, targetId: 1, baseMinor: 1 } },
     ] } },
   ];
@@ -30,7 +30,7 @@ export function bookingFinanceOverview(booking: Document) {
   const hasRefundHistory = booking.bookingRefunds?.some((entry: Document) => entry.kind !== "Reversal");
   const refundedMinor = hasRefundHistory ? sumRefunds("Refund paid") : Number(booking.refundedMinor ?? 0);
   const refundPendingMinor = hasRefundHistory
-    ? Math.max(0, sumRefunds("Refund approved") - refundedMinor) : Number(booking.refundPendingMinor ?? 0);
+    ? Math.max(0, sumRefunds("Refund approved") - sumRefunds("Refund released") - refundedMinor) : Number(booking.refundPendingMinor ?? 0);
   const netReceived = verifiedMinor - refundedMinor;
   const balanceMinor = payments?.hasVerifiedHistory || booking.verifiedPaidMinor != null
     ? Math.max(0, agreedMinor - netReceived) : Number(booking.outstandingMinor ?? agreedMinor);

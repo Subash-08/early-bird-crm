@@ -369,6 +369,18 @@ describe("Phase 3 booking and verified advance", () => {
     ).findOne({ _id: bookingId });
     expect(booking.operationsReleased).toBe(true);
     expect(booking.financialException).toBe(true);
+    await (await dbmod.collection("bookings")).updateOne({ _id: bookingId }, {
+      $set: { verifiedPaidMinor: 999999, outstandingMinor: 0, unappliedCreditMinor: 999999 },
+    });
+    const focused = await crm.snapshot(owner, "bookings", { recordId: bookingId });
+    expect(focused.payments.find((row: { _id: string }) => row._id === second)?.status).toBe("Reversed");
+    expect(focused.bookings[0]).toMatchObject({
+      verifiedPaidMinor: booking.verifiedPaidMinor, outstandingMinor: booking.outstandingMinor,
+      unappliedCreditMinor: booking.unappliedCreditMinor,
+    });
+    await (await dbmod.collection("bookings")).updateOne({ _id: bookingId }, {
+      $set: { verifiedPaidMinor: booking.verifiedPaidMinor, outstandingMinor: booking.outstandingMinor, unappliedCreditMinor: booking.unappliedCreditMinor },
+    });
     expect(
       await (
         await dbmod.collection("tasks")

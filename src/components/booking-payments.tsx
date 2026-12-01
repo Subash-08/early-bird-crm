@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { RecordTitle } from "./record-title";
 import { bookingStatusLabel } from "@/lib/booking-status-label";
 export function BookingPayments({actor,staff}:any) {
  const [filters,setFilters]=useState({q:"",from:"",to:"",staff:"",view:""});
@@ -29,7 +30,7 @@ export function BookingPayments({actor,staff}:any) {
  <p className="form-help">Totals cover all matching bookings, across all pages. Received means verified customer payments; refunds are shown separately.</p>
  {result.totals.map((total:any)=><section className="panel payment-currency-summary" key={total.currency}><h3>{total.currency}</h3><div className="quote-metrics">{[["Received",total.received],["Awaiting verification",total.pending],["Balance due",total.due],["Approved refund due",total.refundDue],["Refunded",total.refunded],["Other customer credit",total.credit]].map(([label,value])=><article key={String(label)}><small>{label}</small><b>{money(Number(value),total.currency)}</b></article>)}</div></section>)}
  <p>{result.count} matching bookings · Other customer credit excludes refunds already approved.</p>
- {result.rows.map((row:any)=><article className="panel payment-register-row" key={row.id}><b>{row.number} · {row.customer}</b><p>{row.destination} · {bookingStatusLabel(row.status)} · Invoice {row.invoiceStatus}</p>
+ {result.rows.map((row:any)=><article className="panel payment-register-row" key={row.id}><b><RecordTitle reference={row.number} name={row.customer} /></b><p>{row.destination} · {bookingStatusLabel(row.status)} · Invoice {row.invoiceStatus}</p>
  {row.finance.tracking?<dl className="detail-trip-fields">{[["Received",row.finance.verifiedMinor],["Pending review",row.finance.pendingMinor],["Balance",row.finance.balanceMinor],["Approved refund due",row.finance.refundPendingMinor],["Refunded",row.finance.refundedMinor],["Other customer credit",Math.max(0,row.finance.creditMinor-row.finance.refundPendingMinor)]].map(([label,value])=><div key={String(label)}><dt>{label}</dt><dd>{money(Number(value),row.finance.currency)}</dd></div>)}</dl>:<p>Payments are not tracked on this older booking.</p>}
  <div className="booking-record-links"><Link className="button secondary" href={"/bookings/"+encodeURIComponent(row.id)}>Open booking</Link><Link className="button secondary" href={"/settlements/"+encodeURIComponent(row.id)+"?tab=refunds"}>Refunds</Link></div></article>)}
  {!result.rows.length&&<p>No matching bookings.</p>}

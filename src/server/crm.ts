@@ -17,7 +17,7 @@ import {
 import { issueToken } from "./auth";
 import { publicQuoteForRole } from "@/lib/quote-domain";
 import { publicBookingForRole } from "@/lib/booking-domain";
-import { effectiveEntries } from "@/lib/settlement-domain";
+import { voucherMatchesBooking } from "@/lib/service-voucher";
 import { publicArrangementForRole } from "@/lib/operations-domain";
 import { defaultInvoiceTemplate } from "@/lib/invoice-domain";
 import { bookingCreationActions, bookingNextAction, displayedNextAction } from "@/lib/booking-next-action";
@@ -326,8 +326,7 @@ export async function snapshot(
   };
   const needs = (...values: WorkspaceScope[]) => scope === "all" || values.includes(scope);
   const needBookings = needs("bookings", "operations", "settlements");
-  const needPayments = needs("bookings");
-  const needInvoices = needs("bookings");
+  const needBookingFinance = scope === "all" || (scope === "bookings" && Boolean(recordId));
   const needOperations = needs(); // Deferred catalogue/details are retained only for legacy all-scope consumers.
   const needSettlementLinks = needs("settlements");
   const needEnquiries = needs("enquiries", "quotations");
@@ -343,7 +342,9 @@ export async function snapshot(
         ? { org: a.org, salesAssigneeId: a.id }
         : { org: a.org, operationsReleased: true, operationsAssigneeIds: a.id };
   const bookingIsPrimary = ["bookings", "operations", "settlements"].includes(scope);
-  const matchingCustomerIds=matcher&&["bookings","quotations"].includes(scope)?await(await collection("customers")).distinct("_id",{org:a.org,$or:[{name:matcher},{phone:matcher},{email:matcher}]}):[];
+  const matchingCustomerIds = matcher && a.role !== "operations" && ["bookings", "quotations", "operations", "settlements"].includes(scope)
+    ? await (await collection("customers")).distinct("_id", { org: a.org, $or: [{ name: matcher }, { phone: matcher }, { email: matcher }] })
+    : [];
   const bookingFilter = {
     ...bookingAccess,
     ...(recordId ? { _id: recordId } : {}),
@@ -354,7 +355,11 @@ export async function snapshot(
       : {}),
     ...(bookingIsPrimary ? dateRange("serviceStart", true) : {}),
     ...(bookingIsPrimary && matcher
-      ? { $and: [{ $or: [{ bookingNumber: matcher }, { destination: matcher }, { status: matcher }, {customerId:{$in:matchingCustomerIds}}] }] }
+      ? { $and: [{ $or: [
+          { bookingNumber: matcher }, { destination: matcher }, { status: matcher },
+          ...(a.role === "operations" ? [{ travellers: { $elemMatch: { lead: true, cancelled: { $ne: true }, name: matcher } } }]
+            : matchingCustomerIds.length ? [{ customerId: { $in: matchingCustomerIds } }] : []),
+        ] }] }
       : {}),
   };
   if(needBookings&&bookingIsPrimary){
@@ -398,36 +403,31 @@ export async function snapshot(
   }
 
   if (recordId && scope === "bookings" && a.role !== "operations" && bookings[0]) {
-    const [customer, change] = await Promise.all([
-      bookings[0].customerId ? collection("customers").then(rows => rows.findOne(
-        { org: a.org, _id: bookings[0].customerId }, { projection: { name: 1 } },
-      )) : null,
+    const booking = bookings[0];
+    const [change, quote, voucher] = await Promise.all([
       collection("bookingChanges").then(rows => rows.findOne(
         { org: a.org, bookingId: recordId, status: { $in: ["Pending review", "Awaiting customer"] } },
         { projection: { kind: 1, status: 1 } },
       )),
+      booking.quoteId ? collection("quotes").then(rows => rows.findOne(
+        { org: a.org, _id: booking.quoteId },
+        { projection: { quoteNumber: 1, quoteVersion: 1, pdfStatus: 1, pdfDocumentId: 1 } },
+      )) : null,
+      collection("serviceVouchers").then(rows => rows.find({ org: a.org, bookingId: recordId }, {
+        projection: { number: 1, revision: 1, quoteId: 1, bookingChangeId: 1, "content.start": 1, "content.end": 1 },
+      }).sort({ revision: -1 }).limit(1).next()),
     ]);
-    bookings[0].customerName = customer?.name || "";
+    const quotePdf = quote?.pdfStatus === "Ready" && quote.pdfDocumentId ? await (await collection("documents")).findOne(
+      { _id: quote.pdfDocumentId, org: a.org, quoteId: quote._id }, { projection: { _id: 1 } },
+    ) : null;
+    booking.customerDocuments = {
+      quote: quote ? { id: quote._id, number: quote.quoteNumber, version: quote.quoteVersion, ready: Boolean(quotePdf) } : null,
+      voucher: voucher ? { id: voucher._id, number: voucher.number, version: voucher.revision, needsRevision: !voucherMatchesBooking(booking, voucher) } : null,
+    };
     if (change) bookings[0].openBookingChange = { kind: change.kind, status: change.status };
   }
-  if (recordId && scope === "bookings" && a.role !== "operations" && bookings.length && bookings[0].paymentTracking !== false) {
-    const entries = effectiveEntries(await (await collection("settlementEntries")).find(
-      { org: a.org, bookingId: recordId, status: "Posted", kind: { $in: ["Refund approved", "Refund paid", "Reversal"] } },
-      { projection: { kind: 1, status: 1, targetId: 1, baseMinor: 1, amountMinor: 1 } },
-    ).toArray());
-    const returned = entries.filter(row => row.kind === "Refund paid").reduce((sum, row) => sum + Number(row.baseMinor ?? row.amountMinor ?? 0), 0);
-    const approved = entries.filter(row => row.kind === "Refund approved").reduce((sum, row) => sum + Number(row.baseMinor ?? row.amountMinor ?? 0), 0);
-    if (entries.length) {
-      bookings[0].refundedMinor = returned;
-      bookings[0].refundPendingMinor = Math.max(0, approved - returned);
-    }
-  }
-  const phase3 = {
-    bookings,
-    payments:
-      !needPayments || a.role === "operations"
-        ? []
-        : await (
+  const [bookingPayments, bookingInvoices] = needBookingFinance && bookingIds.length && a.role !== "operations" ? await Promise.all([
+        (
             await collection("payments")
           )
             .find(
@@ -436,16 +436,36 @@ export async function snapshot(
             )
             .sort({ createdAt: -1 })
             .toArray(),
-    invoices:
-      !needInvoices || a.role === "operations"
-        ? []
-        : await (
+        (
             await collection("invoices")
           )
             .find({ org: a.org, bookingId: { $in: bookingIds } })
             .sort({ createdAt: -1 })
             .toArray(),
-  };
+  ]) : [[], []];
+  const phase3 = { bookings, payments: bookingPayments, invoices: bookingInvoices };
+  if (recordId && scope === "bookings" && a.role !== "operations" && bookings[0] && bookings[0].paymentTracking !== false) {
+    const booking = bookings[0];
+    const refunds = await (await collection("settlementEntries")).find(
+      { org: a.org, bookingId: recordId, status: "Posted", kind: { $in: ["Refund approved", "Refund paid", "Refund released", "Reversal"] } },
+      { projection: { kind: 1, status: 1, targetId: 1, baseMinor: 1, amountMinor: 1 } },
+    ).toArray();
+    const history = phase3.payments;
+    const finance = bookingFinanceOverview({
+      ...booking,
+      bookingPayments: [{
+        hasVerifiedHistory: history.some(row => row.status === "Verified" || row.status === "Reversed"),
+        verifiedMinor: history.filter(row => row.status === "Verified").reduce((sum, row) => sum + Number(row.amountMinor || 0), 0),
+        pendingMinor: history.filter(row => row.status === "Pending verification").reduce((sum, row) => sum + Number(row.amountMinor || 0), 0),
+      }],
+      bookingRefunds: refunds.map(row => ({ ...row, baseMinor: row.baseMinor ?? row.amountMinor })),
+    });
+    if (finance.tracking) Object.assign(booking, {
+      verifiedPaidMinor: finance.verifiedMinor, pendingPaymentMinor: finance.pendingMinor,
+      outstandingMinor: finance.balanceMinor, unappliedCreditMinor: finance.creditMinor,
+      refundPendingMinor: finance.refundPendingMinor, refundedMinor: finance.refundedMinor,
+    });
+  }
   const tripSegments = needSettlementLinks ? await (
     await collection("tripSegments")
   )

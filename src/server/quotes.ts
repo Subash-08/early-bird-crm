@@ -1,3 +1,4 @@
+import { settlementTotals } from "@/lib/settlement-domain";
 import { invoiceFromQuote } from "@/lib/quote-invoice";
 import { z } from "zod";
 import type { ClientSession } from "mongodb";
@@ -134,17 +135,36 @@ function editableQuoteContent(stored: NonNullable<Row["content"]>) {
   return content;
 }
 
+const cancelledBookingStatuses = ["Cancelled", "Cancellation pending refund"];
+
+async function revisionBooking(a: Actor, quote: Row, session?: ClientSession) {
+  if (!quote.groupId || !(quote.quoteVersion > 1) || quote.status === "Accepted") return null;
+  return (await collection("bookings")).findOne({ org: a.org, quoteGroupId: quote.groupId }, {
+    session, projection: { status: 1 },
+  });
+}
+
+async function ensureRevisionCanBeSent(a: Actor, quote: Row, session: ClientSession) {
+  const booking = await revisionBooking(a, quote, session);
+  if (!booking) return;
+  if (cancelledBookingStatuses.includes(booking.status))
+    throw new Error("This revision is paused because the trip is cancelled or awaiting its refund.");
+  await (await collection("bookings")).updateOne({ org: a.org, _id: booking._id },
+    { $inc: { financialRevision: 1 } }, { session });
+}
+
 export async function enquiryQuoteWorkspace(a: Actor, quoteId: string) {
   const q = await quoteAccess(a, quoteId, undefined, true);
-  const [enquiry, customer, quoteTemplates, booking] = await Promise.all([
+  const [enquiry, customer, quoteTemplates, booking, revisionTrip] = await Promise.all([
     (await collection("enquiries")).findOne({ _id: q.enquiryId, org: a.org }, { projection: { destination: 1, services: 1, serviceResponsibility: 1, hotelPreference: 1, rooms: 1, pickup: 1, dropoff: 1, specialRequirements: 1 } }),
     (await collection("customers")).findOne({ _id: q.customerId, org: a.org }, { projection: { name: 1 } }),
     ["Requested", "Needs information", "Draft"].includes(q.status)
       ? (await collection("quoteTemplates")).find({ org: a.org, active: true }, { projection: { name: 1, active: 1, destination: 1 } }).sort({ name: 1 }).limit(100).toArray()
       : [],
     q.status === "Accepted" ? (await collection("bookings")).findOne({ quoteId: q._id, org: a.org }, { projection: { bookingNumber: 1, status: 1, salesAssigneeId: 1, invoiceStatus: 1, operationsReleased: 1, financialClosed: 1 } }) : null,
+  revisionBooking(a, q),
   ]);
-  const quote = publicQuoteForRole(q, a.role);
+  const quote = { ...publicQuoteForRole(q, a.role), revisionPaused: Boolean(revisionTrip && cancelledBookingStatuses.includes(revisionTrip.status)) };
   if (q.content && ["Requested", "Needs information", "Draft"].includes(q.status)) {
     quote.content = editableQuoteContent(quote.content);
   }
@@ -152,7 +172,7 @@ export async function enquiryQuoteWorkspace(a: Actor, quoteId: string) {
   const invoice = booking && canOpenBooking
     ? await (await collection("invoices")).findOne({ org: a.org, bookingId: booking._id, status: "Issued" }, { projection: { documentId: 1, invoiceNumber: 1 } })
     : null;
-  return { quote, enquiry, customer, quoteTemplates, booking: booking && { _id: booking._id, bookingNumber: booking.bookingNumber, status: booking.status, canOpen: canOpenBooking, invoice, requiresBookingChange: booking.invoiceStatus === "Issued" || Boolean(booking.operationsReleased || booking.financialClosed) || booking.status === "Cancelled", canRevisePackage: !booking.financialClosed && !["Cancelled", "Trip completed"].includes(booking.status) } };
+  return { quote, enquiry, customer, quoteTemplates, booking: booking && { _id: booking._id, bookingNumber: booking.bookingNumber, status: booking.status, canOpen: canOpenBooking, invoice, requiresBookingChange: booking.invoiceStatus === "Issued" || Boolean(booking.operationsReleased || booking.financialClosed) || booking.status === "Cancelled", canRevisePackage: !booking.financialClosed && !["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status) } };
 }
 
 function reusablePackage(content: QuoteContent): QuoteContent {
@@ -492,6 +512,7 @@ export async function approveQuote(a: Actor, input: unknown) {
     const q = await quoteAccess(a, p.quoteId, s);
     if (q.status !== "Draft")
       throw new Error("Save the quotation as a draft before approval.");
+    await ensureRevisionCanBeSent(a, q, s);
     const content = quoteContentSchema.parse(editableQuoteContent(q.content));
     assertApproverReady(content);
     const options = content.options.map((o) => ({ ...o, ...optionAmounts(o) }));
@@ -665,7 +686,7 @@ export async function reviseQuote(a: Actor, input: unknown) {
     if (latest?._id !== q._id && !(q.status === "Accepted" && !q.amendmentRequested && latest?.status === "Superseded")) throw new Error("Open the latest package version to make changes.");
     const booked = await (await collection("bookings")).findOne({org: a.org, quoteGroupId: q.groupId}, {session: s});
     if (booked) {
-      if (booked.financialClosed || ["Cancelled", "Trip completed"].includes(booked.status))
+      if (booked.financialClosed || ["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booked.status))
         throw new Error("Open Booking changes for an issued invoice, cancelled booking or trip already in progress.");
       await (await collection("bookings")).updateOne({_id: booked._id}, {$set: {packageChangePending: true, updatedAt: now()}, $inc: {version: 1}}, {session: s});
     }
@@ -783,6 +804,7 @@ export async function shareQuote(a: Actor, input: unknown) {
       throw new Error(
         "Only a generated, approved PDF can be marked as shared.",
       );
+    await ensureRevisionCanBeSent(a, q, s);
     const shareId = id(),
       share = {
         id: shareId,
@@ -850,7 +872,7 @@ export async function shareQuote(a: Actor, input: unknown) {
 }
 
 async function applyAgreedPackage(a: Actor, booking: Row, quote: Row, selectedId: string, acceptedAt: string, session: ClientSession) {
-  if (!booking.packageChangePending || booking.financialClosed || ["Cancelled", "Trip completed"].includes(booking.status))
+  if (!booking.packageChangePending || booking.financialClosed || ["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status))
     throw new Error("Open Booking changes to update this trip.");
   const invoice = await (await collection("invoices")).findOne({bookingId: booking._id, org: a.org, status: "Draft"}, {session});
   const protectedAgreement = booking.invoiceStatus === "Issued" || booking.operationsReleased;
@@ -870,7 +892,22 @@ async function applyAgreedPackage(a: Actor, booking: Row, quote: Row, selectedId
   if (booking.requiredAdvanceMinor > totalMinor) throw new Error("Reduce the required advance before accepting a lower package price.");
   const agreementSnapshot = {quoteNumber: quote.quoteNumber, quoteVersion: quote.quoteVersion, approvedAt: quote.snapshot.approvedAt,
     acceptedAt, selectedOptionId: selectedId, selectedOption: selected, content};
-  const paid = Number(booking.verifiedPaidMinor || 0);
+  let paid = Number(booking.verifiedPaidMinor || 0);
+  let refunded = Number(booking.refundedMinor || 0);
+  if (booking.paymentTracking !== false && totalMinor !== booking.totalMinor) {
+    const filter = { org: a.org, bookingId: booking._id };
+    const entries = await (await collection("settlementEntries")).find(filter, {
+      session, projection: { status: 1, kind: 1, targetId: 1, baseMinor: 1 },
+    }).toArray();
+    const payments = await (await collection("payments")).find(filter, {
+      session, projection: { status: 1, amountMinor: 1 },
+    }).toArray();
+    const totals = settlementTotals({ ...booking, totalMinor }, entries, payments);
+    if (totals.refundPendingMinor > totals.customerCreditMinor)
+      throw new Error("Resolve existing refund commitments before increasing the booking price.");
+    paid = totals.receivedMinor;
+    refunded = totals.refundPaidMinor;
+  }
   await (await collection("bookingAgreementHistory")).insertOne({_id: booking._id + ":v" + booking.quoteVersion, version: 1, org: a.org, bookingId: booking._id,
     agreement: booking.agreementSnapshot, invoiceDraft: invoice, replacedAt: now(), replacedBy: a.id}, {session});
   const company = await getActiveInvoiceTemplate(a,session);
@@ -879,7 +916,7 @@ async function applyAgreedPackage(a: Actor, booking: Row, quote: Row, selectedId
   await (await collection("bookings")).updateOne({_id: booking._id}, {$set: {quoteId: quote._id, quoteVersion: quote.quoteVersion, agreementSnapshot, totalMinor,
     destination: content.destinations, serviceStart: content.startDate, serviceEnd: content.endDate,
     expectedTravellers: {adults: content.adults, childrenAges: content.childrenAges, infants: content.infants},
-    outstandingMinor: booking.paymentTracking === false ? 0 : Math.max(0, totalMinor - paid + Number(booking.refundedMinor || 0)), unappliedCreditMinor: Math.max(0, paid - Number(booking.refundedMinor || 0) - totalMinor),
+    outstandingMinor: booking.paymentTracking === false ? 0 : Math.max(0, totalMinor - paid + refunded), unappliedCreditMinor: Math.max(0, paid - refunded - totalMinor),
     packageChangePending: false, updatedAt: now()}, $inc: {version: 1}}, {session});
   if (booking.operationsReleased) await task(a, `package-review:${quote._id}`, "Check services against the revised package",
     booking.salesAssigneeId, new Date(Date.now() + 86400000).toISOString(), quote._id, quote.enquiryId, "To do", session);
@@ -922,6 +959,7 @@ export async function decideQuote(a: Actor, input: unknown) {
       throw new Error(
         "Record the approved PDF as shared before the customer decision.",
       );
+    await ensureRevisionCanBeSent(a, q, s);
     const options = agreedPriceOptions(q.snapshot?.content);
     const selectedOptionId = p.selectedOptionId || (options.length === 1 ? options[0].id : "");
     let updatedBooking = false;

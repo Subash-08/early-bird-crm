@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { RecordTitle } from "./record-title";
+import dynamic from "next/dynamic";
 import { bookingStatusLabel } from "@/lib/booking-status-label";
 import { useRouter } from "next/navigation";
 import { BookingTripActions } from "./booking-trip-actions";
@@ -27,6 +29,8 @@ import {
 } from "lucide-react";
 import { calculateInvoice } from "@/lib/invoice-domain";
 import { indiaInput, indiaIso, shortIndiaTime } from "@/lib/workspace-time";
+
+const ServiceVoucher = dynamic(() => import("./service-voucher"), { ssr: false });
 
 type Row = Record<string, any> & { _id: string; version: number };
 const api = async (action: string, data: any = {}) => {
@@ -62,6 +66,7 @@ export function Bookings({
   const router = useRouter();
   const selected = s.bookings.find((booking: Row) => booking._id === recordId);
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
   const converted = new Set(s.bookings.map((booking: Row) => booking.quoteId));
   const accepted =
     s.actor.role === "operations"
@@ -79,12 +84,14 @@ export function Bookings({
       .includes(q.toLowerCase()),
   );
   async function run(action: string, data: any) {
+    setNotice("");
     setBusy(true);
     try {
       const result = await api(action, data);
       if (action === "booking-create" && typeof result === "string") {
         router.push(`/bookings/${encodeURIComponent(result)}`);
       } else await reload();
+      if (action === "payment-reverse") setNotice("Payment reversal saved. The original payment stays in history.");
       return true;
     } catch (error) {
       fail((error as Error).message);
@@ -98,7 +105,7 @@ export function Bookings({
       <p>Check the booking link or ask the Owner for access.</p><Link className="button secondary" href="/bookings">Back to bookings</Link>
     </section>;
     return <BookingDetail key={selected._id} s={s} booking={selected} busy={busy}
-      close={back} run={run} standalone />;
+      close={back} run={run} refreshBooking={reload} notice={notice} standalone />;
   }
   return (
     <>
@@ -154,9 +161,9 @@ export function Bookings({
               <ClipboardCheck />
             </span>
             <div>
-              <b>{booking.bookingNumber}</b>
+              <b><RecordTitle reference={booking.bookingNumber} name={booking.customerName} /></b>
               <small>
-                {booking.customerName && <>{booking.customerName} · </>}{booking.destination || "Destination not set"} ·{" "}
+                {booking.destination || "Destination not set"} ·{" "}
                 {booking.serviceStart || "Dates pending"}
               </small>
             </div>
@@ -195,12 +202,17 @@ function Status({ value }: { value: string }) {
   );
 }
 
-function BookingDetail({ s, booking, busy, close, run, standalone = false }: any) {
-  const [tab, setTab] = useState<"summary" | "people" | "invoice" | "payments" | "operations">("summary");
+function BookingDetail({ s, booking, busy, close, run, refreshBooking, notice, standalone = false }: any) {
+  const [tab, setTab] = useState<"summary" | "people" | "invoice" | "payments" | "operations" | "documents">(() => {
+    const requested = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("tab") : null;
+    if (requested === "trip") return "operations";
+    if (requested === "documents" && s.actor.role !== "operations") return "documents";
+    return "summary";
+  });
   const [invoiceDirty, setInvoiceDirty] = useState(false);
   const changeTab = (next: typeof tab) => {
     if (next === tab) return;
-    if (invoiceDirty && !window.confirm("Discard unsaved invoice edits and switch tabs?")) return;
+    if (invoiceDirty && !window.confirm("Discard unsaved edits and switch tabs?")) return;
     setInvoiceDirty(false);
     setTab(next);
   };
@@ -231,8 +243,12 @@ function BookingDetail({ s, booking, busy, close, run, standalone = false }: any
     ...(canViewFinance ? [{ key: "invoice" as const, label: "Invoice", icon: ReceiptText }] : []),
     ...(canViewFinance && booking.paymentTracking !== false ? [{ key: "payments" as const, label: "Payments", icon: WalletCards }] : []),
     { key: "operations", label: "Trip", icon: ClipboardCheck },
+    ...(canViewFinance ? [{ key: "documents" as const, label: "Documents", icon: FileCheck2 }] : []),
   ] as const;
-  const next = booking.status === "Cancelled" ?
+  const cancellationPending = booking.status === "Cancellation pending refund";
+  const next = cancellationPending ?
+    { label: "Open refunds", detail: "Record the remaining refund to complete cancellation.", href: changesUrl + "?tab=refunds" }
+    : booking.status === "Cancelled" ?
     { label: "Review cancellation", detail: "Check the cancellation and any remaining fee or refund.", href: changesUrl }
     : booking.openBookingChange ?
       { label: booking.openBookingChange.kind?.endsWith("cancellation") ? "Review cancellation request" : "Review change request",
@@ -298,27 +314,73 @@ function BookingDetail({ s, booking, busy, close, run, standalone = false }: any
             }
           }}>Start tracking payments</button>}
         <div className="booking-record-links">
+          <button type="button" className="button secondary" onClick={() => changeTab("documents")}><Download /> Customer PDFs</button>
           {booking.quoteId && <Link className="button secondary" href={`/quotations/${encodeURIComponent(booking.quoteId)}`}>View accepted quotation</Link>}
-          {next.href !== changesUrl && <Link className="button secondary" href={changesUrl}>Changes & cancellation</Link>}
+          {next.href !== changesUrl && <Link className="button secondary" href={changesUrl}>Booking changes</Link>}
+          {!booking.financialClosed && !["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status) &&
+            <Link className="button secondary" href={changesUrl + "?change=cancel"}>Cancel trip</Link>}
+          {booking.paymentTracking !== false && next.href !== changesUrl + "?tab=refunds" &&
+            <Link className="button secondary" href={changesUrl + "?tab=refunds"}>Open refunds</Link>}
         </div>
       </>}
     </div>}
     {tab === "people" && <People key={booking.version} s={s} booking={booking} busy={busy} run={run} />}
+    {tab === "documents" && canViewFinance && <BookingDocuments booking={booking} invoice={invoice} openTrip={() => changeTab("operations")} openInvoice={() => changeTab("invoice")} />}
     {tab === "invoice" && canViewFinance &&
       <InvoiceEditor key={`${booking.version}:${invoice?._id}:${invoice?.version}`} s={s} booking={booking} invoice={invoice}
         busy={busy} run={run} onDirtyChange={setInvoiceDirty} openPeople={() => changeTab("people")} />}
     {tab === "payments" && canViewFinance && booking.paymentTracking !== false &&
-      <Payments s={s} booking={booking} rows={payments} pendingMinor={pendingMinor} busy={busy} run={run} />}
+      <Payments s={s} booking={booking} notice={notice} rows={payments} pendingMinor={pendingMinor} busy={busy} run={run} />}
     {tab === "operations" && <><AgreedTripDetails booking={booking} /><BookingTripActions key={booking.version} booking={booking} actor={s.actor} busy={busy} run={run} pendingMinor={pendingMinor} openPayments={()=>setTab("payments")}/></>}
     {tab === "operations" && <Operations s={s} booking={booking} busy={busy} run={run} />}
+    {tab === "operations" && canViewFinance && <ServiceVoucher key={booking._id} bookingId={booking._id} onDirtyChange={setInvoiceDirty} onIssued={refreshBooking} />}
   </>;
   return standalone ? <section className="panel booking-record-page" aria-label={title}>
     <div className="booking-record-title">
-      <div><p className="eyebrow">Booking</p><h2>{title}</h2></div>
+      <div><p className="eyebrow">Booking</p><h2><RecordTitle reference={booking.bookingNumber} name={customerName} /></h2><p>{booking.destination || "Destination pending"}</p></div>
       <Link className="button secondary" href="/bookings"><ArrowLeft /> Back to bookings</Link>
     </div>
     {body}
   </section> : <Modal title={title} close={close}>{body}</Modal>;
+}
+
+function BookingDocuments({ booking, invoice, openTrip, openInvoice }: {
+  booking: Row; invoice?: Row; openTrip: () => void; openInvoice: () => void;
+}) {
+  const quote = booking.customerDocuments?.quote;
+  const voucher = booking.customerDocuments?.voucher;
+  const acceptedQuoteName = quote?.number || booking.agreementSnapshot?.quoteNumber;
+  const cancelled = booking.status === "Cancelled";
+  const cancellationPending = booking.status === "Cancellation pending refund";
+  const voucherHold = cancelled || cancellationPending || voucher?.needsRevision || booking.openBookingChange || booking.packageChangePending;
+  const voucherUrl = voucher ? "/api/service-vouchers/" + encodeURIComponent(booking._id) + "?download=1&pdf=" + encodeURIComponent(voucher.id) : "";
+  const quoteUrl = quote?.ready ? "/api/documents/quote/" + encodeURIComponent(quote.id) + "?booking=" + encodeURIComponent(booking._id) : "";
+  const invoiceUrl = invoice?.status === "Issued" && invoice.documentId
+    ? "/api/documents/finance/" + encodeURIComponent(invoice.documentId) + "?original=1" : "";
+  return <section className="panel booking-document-panel">
+    <h3>Customer documents</h3>
+    <p>{cancelled || cancellationPending ? "Travel has stopped. The PDFs below are kept for reference."
+      : "Download the agreed package, issued invoice and latest travel instructions from here."}</p>
+    <div className="booking-document-row">
+      <div><h4>Accepted quotation</h4><p>{acceptedQuoteName || "Quotation unavailable"}{quote?.version ? " · Version " + quote.version : ""}</p></div>
+      {quoteUrl ? <a className="button secondary" href={quoteUrl} download><Download /> Download quotation</a> : <small>The approved PDF could not be found for this booking.</small>}
+    </div>
+    <div className="booking-document-row">
+      <div><h4>Issued invoice</h4><p>{invoice?.invoiceNumber || "Waiting for invoice issue"}</p></div>
+      {invoiceUrl ? <a className="button secondary" href={invoiceUrl} download><Download /> Download invoice</a>
+        : <button className="button secondary" type="button" onClick={openInvoice}>Open Invoice</button>}
+    </div>
+    <div className="booking-document-row">
+      <div><h4>Service voucher</h4><p>{voucher ? voucher.number + " · Version " + voucher.version : "Waiting for voucher issue"}</p>
+        {voucher && voucherHold && <small>{cancelled ? "Historical voucher" : "Review trip changes before sharing this voucher."}</small>}</div>
+      {voucher && !voucherHold ? <a className="button primary" href={voucherUrl}><Download /> Download latest voucher</a> :
+        <div className="booking-record-links">
+          {!cancelled && <button className="button secondary" type="button" onClick={openTrip}>{voucher ? "Review voucher in Trip" : "Open voucher in Trip"}</button>}
+          {voucher && <a className="button secondary" href={voucherUrl}><Download /> Download historical voucher</a>}
+        </div>}
+    </div>
+    {!cancelled && <p className="form-help">Share the latest issued voucher for confirmed pickup times, hotel references and trip contacts. Update the agreed package first if a pickup changes outside a promised window, or if the hotel, included services, dates or price change.</p>}
+  </section>;
 }
 
 function travelDates(start?: string, end?: string) {
@@ -649,7 +711,7 @@ function InvoiceEditor({ s, booking, invoice, busy, run, openPeople, onDirtyChan
     return () => { window.removeEventListener("beforeunload", unload); document.removeEventListener("click", leave, true); };
   }, [dirty]);
   const canIssue = Boolean(booking.payer?.name && !booking.packageChangePending && !booking.openBookingChange &&
-    !booking.financialClosed && booking.status !== "Cancelled");
+    !booking.financialClosed && !["Cancelled", "Cancellation pending refund"].includes(booking.status));
   const updateLine = (index: number, patch: any) => setData({ ...data, lines: data.lines.map((line: any, item: number) => item === index ? { ...line, ...patch } : line) });
   let totals: any = null;
   let calculationError = "";
@@ -657,7 +719,7 @@ function InvoiceEditor({ s, booking, invoice, busy, run, openPeople, onDirtyChan
   catch (error) { calculationError = error && typeof error === "object" && "issues" in error ? "Complete each row description and enter a valid quantity, price and tax rate." : (error as Error).message; }
   if (!invoice) return <div className="booking-empty"><ReceiptText /><b>Invoice draft is missing</b><p>Refresh the booking or contact the Owner.</p></div>;
   if (invoice.status === "Issued") {
-    const canVoid = s.actor.role === "owner" && booking.status !== "Cancelled" && !booking.financialClosed &&
+    const canVoid = s.actor.role === "owner" && !["Cancelled", "Cancellation pending refund"].includes(booking.status) && !booking.financialClosed &&
       !booking.latestChangeId && !booking.operationsReleased && !booking.packageChangePending && !booking.openBookingChange &&
       Number(booking.verifiedPaidMinor || 0) === 0;
     return <>
@@ -675,12 +737,12 @@ function InvoiceEditor({ s, booking, invoice, busy, run, openPeople, onDirtyChan
           </button>
         </div>
       </details> : <p className="booking-invoice-correction">
-        <Link href={`/settlements/${encodeURIComponent(booking._id)}`}>Open booking changes</Link> for adjustments to this invoice.
+        <Link href={`/settlements/${encodeURIComponent(booking._id)}`}>Open booking changes</Link> to record an agreed price change or cancellation. The issued invoice stays in history.
       </p>}
     </>;
   }
-  if (booking.status === "Cancelled" || booking.financialClosed) return <div className="warning-box">
-    <b>{booking.status === "Cancelled" ? "Booking cancelled" : "Booking closed"}</b>
+  if (["Cancelled", "Cancellation pending refund"].includes(booking.status) || booking.financialClosed) return <div className="warning-box">
+    <b>{booking.status === "Cancellation pending refund" ? "Cancellation pending refund" : booking.status === "Cancelled" ? "Booking cancelled" : "Booking closed"}</b>
     <p>Open booking changes to review the invoice history or remaining adjustments.</p>
     <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}`}>Open booking changes</Link>
   </div>;
@@ -765,25 +827,31 @@ function InvoiceEditor({ s, booking, invoice, busy, run, openPeople, onDirtyChan
   );
 }
 
-function Payments({ s, booking, rows, pendingMinor, busy, run }: any) {
+function Payments({ s, booking, notice, rows, pendingMinor, busy, run }: any) {
   const [show, setShow] = useState(false);
   const [amend, setAmend] = useState(false);
   const cancelled = booking.status === "Cancelled";
-  const canRecord = !booking.financialClosed && (!cancelled ||
+  const cancellationPending = booking.status === "Cancellation pending refund";
+  const canRecord = !booking.financialClosed && !cancellationPending && (!cancelled ||
     (s.actor.role === "owner" && Number(booking.outstandingMinor || 0) > 0));
   return (
     <div className="payment-workspace">
+      {notice && <p role="status" className="settlement-notice"><Check /> {notice}</p>}
       <BookingMoney booking={booking} pendingMinor={pendingMinor} />
       <div className="section-actions">
         <p>{booking.financialClosed ? "Payment history is read-only while the booking is financially closed." :
+          cancellationPending ? "Open Refunds to record the remaining payout and complete cancellation." :
           cancelled ? "The Owner can record an outstanding cancellation fee. Refunds are handled in booking changes." :
           "The Owner verifies payments before the balance changes."}</p>
         {canRecord && <button type="button" className="button primary" onClick={() => setShow(!show)}>
           <Plus /> {show ? "Close payment form" : "Record payment"}
         </button>}
       </div>
-      {(booking.refundPendingMinor > 0 || booking.unappliedCreditMinor > 0 || cancelled) &&
-        <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}?tab=refunds`}>Review refunds and cancellation</Link>}
+<div className="booking-record-links">
+        <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}?tab=refunds`}>Open refunds</Link>
+        {!booking.financialClosed && !cancelled && !cancellationPending && booking.status !== "Trip completed" &&
+          <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}?change=cancel`}>Cancel trip</Link>}
+      </div>
       {show && canRecord && <PaymentForm
         booking={booking}
         busy={busy}
@@ -810,11 +878,12 @@ function Payments({ s, booking, rows, pendingMinor, busy, run }: any) {
           </div>
         )}
       </div>
-      {s.actor.role === "owner" && !cancelled && !booking.financialClosed && (
+      {s.actor.role === "owner" && !cancelled && !cancellationPending && !booking.operationsReleased && booking.status !== "Trip completed" && !booking.financialClosed && (
         <section className="advance-amend">
           <button className="text-button" onClick={() => setAmend(!amend)}>
-            {booking.requiredAdvanceMinor > 0 ? "Change required advance" : "Set required advance"}
+            {booking.requiredAdvanceMinor > 0 ? "Change minimum advance" : "Set minimum advance"}
           </button>
+          <p className="form-help">Optional minimum verified payment before coordination starts. The booking total is set separately.</p>
           {amend && (
             <AdvanceAmend
               booking={booking}
@@ -938,12 +1007,13 @@ function PaymentForm({ booking, busy, submit }: any) {
 function PaymentRow({ s, booking, payment, busy, run }: any) {
   const [reason, setReason] = useState("");
   return (
-    <article className="payment-row">
+    <article className={"payment-row" + (payment.status === "Reversed" ? " payment-row-reversed" : "")}>
       <div className="payment-amount">
         <b>{money(payment.amountMinor, payment.currency)}</b>
         <small>
           {payment.method} ·{" "}
           {shortIndiaTime(payment.receivedAt)}
+          {payment.status === "Reversed" && " · Excluded from received"}
         </small>
       </div>
       <div>
@@ -964,7 +1034,7 @@ function PaymentRow({ s, booking, payment, busy, run }: any) {
             href={`/api/documents/finance/${payment.receiptDocumentId}`}
             target="_blank"
           >
-            <ReceiptText /> Receipt
+            <ReceiptText /> {payment.status === "Reversed" ? "Original receipt (reversed)" : "Receipt"}
           </a>
         )}
       </div>
@@ -1009,11 +1079,10 @@ function PaymentRow({ s, booking, payment, busy, run }: any) {
       {s.actor.role === "owner" && !booking.financialClosed && payment.status === "Verified" && (
         <details className="payment-reverse">
           <summary>Reverse verified payment</summary>
-          <input
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            placeholder="Required correction reason"
-          />
+          <label className="field">Reason for reversal
+            <input value={reason} onChange={(event) => setReason(event.target.value)} placeholder="At least 3 characters" />
+          </label>
+          <p className="form-help">A reversal corrects this payment record. To send money back, use Refunds.</p>
           <button
             disabled={busy || reason.trim().length < 3}
             onClick={() =>
@@ -1024,10 +1093,11 @@ function PaymentRow({ s, booking, payment, busy, run }: any) {
               }, false)
             }
           >
-            Record reversal
+            {busy ? "Saving…" : "Record reversal"}
           </button>
         </details>
       )}
+      {payment.status === "Reversed" && payment.reversalReason && <small>Reversal reason: {payment.reversalReason}</small>}
       {payment.status === "Rejected" && (
         <p className="rejection-note">{payment.verificationReason}</p>
       )}
@@ -1085,16 +1155,18 @@ function Operations({ s, booking, busy, run }: any) {
   const [coordinatorId,setCoordinatorId]=useState(()=>coordinators.some((person:Row)=>person._id===booking.salesAssigneeId)?booking.salesAssigneeId:coordinators[0]?._id||"");
   const [reason,setReason]=useState("");
   if(booking.status==="Trip completed")return <div className="booking-empty"><ClipboardCheck/><b>Trip completed</b><p>{booking.tripCompletionNote||"The trip is recorded as complete."}</p>{booking.operationsReleased&&<Link className="button secondary" href={`/operations/${encodeURIComponent(booking._id)}`}>View trip details</Link>}</div>;
+  if(booking.status==="Cancellation pending refund")return <div className="booking-empty"><ClipboardCheck/><b>Cancellation pending refund</b><p>Trip work has stopped. Open Refunds to finish the cancellation.</p></div>;
   if(booking.status==="Cancelled")return <div className="booking-empty"><ClipboardCheck/><b>Trip cancelled</b><p>Check Booking changes for cancellation details.</p></div>;
   if(booking.operationsReleased)return <div className="operations-board"><div className="release-banner"><Check/><div><b>{booking.operationsCoordinatorName?`Coordinated by ${booking.operationsCoordinatorName}`:"Trip coordination started"}</b><p>Trip details come from the accepted quotation. Update the package through a quotation revision.</p></div></div><Link className="button primary" href={`/operations/${encodeURIComponent(booking._id)}`}>Open trip details</Link></div>;
   if(s.actor.role!=="owner")return <div className="booking-empty"><ClipboardCheck/><b>Coordinator not chosen yet</b><p>The Owner will choose the Owner or Sales lead to coordinate this trip.</p></div>;
-  const advanceMet=booking.verifiedPaidMinor>=booking.requiredAdvanceMinor&&(booking.requiredAdvanceMinor>0||booking.pricedPackage===true||booking.optionalAdvance===true);
+  const advanceMet=booking.verifiedPaidMinor-Number(booking.refundedMinor||0)>=booking.requiredAdvanceMinor&&(booking.requiredAdvanceMinor>0||booking.pricedPackage===true||booking.optionalAdvance===true);
   const requiresOverride=booking.paymentTracking!==false&&!advanceMet;
   return <form className="release-form" onSubmit={event=>{event.preventDefault();run("booking-release",{bookingId:booking._id,version:booking.version,coordinationMode:"direct",simpleCoordination:true,coordinatorId,operationsAssigneeIds:[],overrideReason:reason});}}>
-   <p>Choose the Owner or assigned Sales lead. They will receive a task to review the trip plan. No supplier or vehicle setup is needed.</p>
+   <h3>Trip handoff</h3>
+   <p>Assign the Owner or Sales lead when someone is ready to coordinate. This adds the booking to Trip coordination and creates a review task. You can view the itinerary and prepare the voucher here before assigning someone.</p>
    <label className="field"><span>Trip coordinator</span><select value={coordinatorId} onChange={event=>setCoordinatorId(event.target.value)}><option value="">Choose Owner or Sales lead</option>{coordinators.map((person:Row)=><option key={person._id} value={person._id}>{person.name} · {person.role==="owner"?"Owner":"Sales"}</option>)}</select></label>
    {requiresOverride&&<div className="warning-box"><p>Review the advance before starting, or record the Owner’s reason for starting now.</p><Field label="Owner reason" value={reason} set={setReason} area required/></div>}
-   <button className="button primary" disabled={busy||!coordinators.some((person:Row)=>person._id===coordinatorId)||(requiresOverride&&reason.trim().length<3)}><ClipboardCheck/>Start coordination</button>
+   <button className="button primary" disabled={busy||!coordinators.some((person:Row)=>person._id===coordinatorId)||(requiresOverride&&reason.trim().length<3)}><ClipboardCheck/>Assign coordinator and start</button>
   </form>;
 }
 

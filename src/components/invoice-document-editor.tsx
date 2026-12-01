@@ -38,7 +38,8 @@ export function InvoiceDocumentEditor({ template, booking, data, setData, update
           {input("Buyer state code", data.buyerStateCode, v => change("buyerStateCode", v))}
         </section>
       </div>
-      <div className="invoice-paper-table-wrap"><table className="invoice-paper-table">
+      <p className="form-help invoice-preview-scroll-help">Swipe the charges table to see all columns.</p>
+      <div className="invoice-paper-table-wrap" tabIndex={0} role="region" aria-label="Invoice charges"><table className="invoice-paper-table">
         <thead><tr><th>No.</th>{t.showHsn && <th>HSN/SAC</th>}<th>Particulars</th>{t.showQuantity && <th>Qty</th>}{t.showUnitPrice && <th>Price</th>}{t.showGstRate && <th>GST %</th>}<th>Amount</th><th aria-label="Actions" /></tr></thead>
         <tbody>{data.lines.map((line: any, index: number) => <tr key={line.id}>
           <td>{index + 1}</td>

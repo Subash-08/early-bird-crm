@@ -49,7 +49,7 @@ export async function reportData(actor: Actor, input: unknown) {
  const taskMatch={org:actor.org,...(actor.role==="owner"?(filters.staffId?{assigneeId:filters.staffId}:{}):{assigneeId:actor.id}),...dateRange("dueAt",filters)};
  const bookingMatch={org:actor.org,...(actor.role==="owner"?(filters.staffId?{salesAssigneeId:filters.staffId}:{}):actor.role==="sales"?{salesAssigneeId:actor.id}:{operationsReleased:true,operationsAssigneeIds:actor.id}),...destination,...dateRange("createdAt",filters),...(relatedIds?{enquiryId:{$in:relatedIds}}:{})};
  const now=new Date(),today=indiaInput(now.toISOString()).slice(0,10),through=indiaInput(new Date(now.getTime()+30*86400000).toISOString()).slice(0,10);
- const departureMatch={...bookingMatch,status:{$nin:["Cancelled","Trip completed"]},serviceStart:{$gte:today,$lte:through}};
+ const departureMatch={...bookingMatch,status:{$nin:["Cancelled","Cancellation pending refund","Trip completed"]},serviceStart:{$gte:today,$lte:through}};
  const [staff,stages,sources,assignees,taskAssignees,openTasks,overdueTasks,bookingCount,departureCount,departures]=await Promise.all([
   (await collection("staff")).find({org:actor.org},{projection:{name:1}}).toArray(),
   groupCounts("enquiries",enquiryMatch,"stage"),groupCounts("enquiries",enquiryMatch,"source"),groupCounts("enquiries",enquiryMatch,"assigneeId"),

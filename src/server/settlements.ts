@@ -2,9 +2,11 @@ import { Binary, type ClientSession } from "mongodb";
 import { z } from "zod";
 import type { Actor } from "@/lib/domain";
 import { publicBookingForRole } from "@/lib/booking-domain";
-import { balanceOf, cents, changeSchema, convertMinor, currencySchema, effectiveEntries, entrySchema, settlementTotals } from "@/lib/settlement-domain";
+import { amountSchema, balanceOf, cents, changeSchema, convertMinor, currencySchema, effectiveEntries, entrySchema, settlementTotals } from "@/lib/settlement-domain";
+import { serviceVoucherChangeSummary } from "./service-vouchers";
 import { collection, type Row } from "./db";
 import { audit, notify, owner, transact } from "./crm";
+import { processDueReminders } from "./reminder-batches";
 
 const now = () => new Date().toISOString();
 const children: Record<string, string> = { "Supplier payment": "Supplier bill", "Supplier credit": "Supplier bill", "Recovery received": "Recovery expected", "Recovery credit": "Recovery expected", "Refund paid": "Refund approved", "Expense paid": "Expense" };
@@ -61,7 +63,7 @@ async function validateEntry(a: Actor, b: Row, e: Row, s: ClientSession) {
   }
   if (e.kind === "Reversal") {
     const target = live.find(t => t._id === e.targetId);
-    if (!target) throw new Error("Choose a posted entry that has not already been reversed.");
+    if (!target || target.kind === "Refund released") throw new Error("Choose a posted entry that has not already been reversed.");
     if (live.some(t => t.targetId === target._id)) throw new Error("Reverse linked payments or credits first.");
     if (target.amountMinor !== e.amountMinor || target.currency !== e.currency || target.baseMinor !== e.baseMinor) throw new Error("A reversal must use the exact original amount, currency and rate.");
   }
@@ -82,10 +84,13 @@ async function validateEntry(a: Actor, b: Row, e: Row, s: ClientSession) {
     if (live.some(t => t.kind === "Expense" && t.expenseRequestId === expense._id)) throw new Error("This expense is already recorded.");
   }
   if (e.kind.startsWith("Refund") && e.currency !== b.currency) throw new Error("Customer refunds use the booking currency.");
-  const simulated = effectiveEntries([...all, { ...e, status: "Posted" }]);
-  const totals = settlementTotals(b, simulated, await rows("payments", a, b._id, s));
-  const approved = simulated.filter(t => t.kind === "Refund approved").reduce((n, t) => n + t.amountMinor, 0);
-  if (approved > Math.max(0, totals.receivedMinor - b.totalMinor)) throw new Error("Refund approval exceeds customer credit. Approve the booking adjustment first.");
+  const payments = await rows("payments", a, b._id, s);
+  if (e.kind === "Refund paid" && e.baseMinor > settlementTotals(b, all, payments).customerCreditMinor)
+    throw new Error("Amount exceeds the remaining customer credit.");
+  const next = [...all, { ...e, status: "Posted" }];
+  const simulated = effectiveEntries(next);
+  const totals = settlementTotals(b, next, payments);
+  if (totals.refundPendingMinor > totals.customerCreditMinor) throw new Error("Refund approval exceeds customer credit. Approve the booking adjustment first.");
   if (totals.refundPendingMinor < 0 || totals.obligations.some(t => t.remainingMinor < 0)) throw new Error("This correction would over-allocate an existing balance.");
   // Reversing a supplier payment must not leave a larger expected recovery behind.
   for (const recovery of simulated.filter(t => t.kind === "Recovery expected")) {
@@ -95,14 +100,31 @@ async function validateEntry(a: Actor, b: Row, e: Row, s: ClientSession) {
   }
 }
 
-export async function submitSettlement(a: Actor, input: unknown) {
+async function postLedger(a: Actor, entry: Row, s: ClientSession) {
+  await (await collection("ledgerEvents")).insertOne({ _id: "settlement:" + entry._id, org: a.org, version: 1, bookingId: entry.bookingId, type: entry.kind, entryId: entry._id, targetId: entry.targetId, amountMinor: entry.amountMinor, currency: entry.currency, baseMinor: entry.baseMinor, rate: entry.rate, actorId: a.id, createdAt: now() }, { session: s });
+}
+
+export async function recordOwnerRefund(a: Actor, input: unknown) {
+  owner(a);
+  const { confirmed, ...refund } = entrySchema.extend({ confirmed: z.literal(true) }).parse(input);
+  void confirmed;
+  return submitSettlement(a, refund, true);
+}
+
+export async function submitSettlement(a: Actor, input: unknown, direct = false) {
   const p = entrySchema.parse(input);
+  if (direct && (a.role !== "owner" || !["Refund approved", "Refund paid"].includes(p.kind)))
+    throw new Error("403: Only the Owner can directly approve or record customer refunds.");
+  if (direct && p.kind === "Refund paid" && p.method === "Supplier credit")
+    throw new Error("Choose how the customer was actually paid.");
   const attachment = evidence(p);
   return transact(async s => {
     const b = await access(a, p.bookingId, s, true);
     if (b.paymentTracking === false) throw new Error("Payments and expenses are not tracked for this booking.");
     const existing = await (await collection("settlementEntries")).findOne({ _id: `${a.org}:${p.commandId}`, org: a.org }, { session: s });
-    if (existing) { if (existing.bookingId !== b._id || existing.submittedById !== a.id) throw new Error("409: Request key already used."); return existing._id; }
+    if (existing) { if (existing.bookingId !== b._id || existing.submittedById !== a.id ||
+      (direct && (!existing.directOwnerRefund || existing.kind !== p.kind || existing.amountMinor !== cents(p.amount) || existing.reference !== p.reference)))
+      throw new Error("409: Request key already used."); return existing._id; }
     const amountMinor = cents(p.amount);
     if (!amountMinor) throw new Error("Amount must be greater than zero.");
     currencySchema.parse(b.currency);
@@ -113,10 +135,34 @@ export async function submitSettlement(a: Actor, input: unknown) {
     const { evidenceBase64: _base64, ...safe } = p; void _base64;
     const entry: Row = { ...safe, _id: `${a.org}:${p.commandId}`, org: a.org, version: 1, amountMinor, baseMinor: convertMinor(amountMinor, p.rate), baseCurrency: b.currency,
       referenceKey: `${p.kind}:${p.reference.toLowerCase()}`, status: "Pending review", submittedById: a.id, submittedByName: a.name, createdAt: now(), ...(attachment ? { evidenceBytes: attachment } : {}) };
-    await validateEntry(a, b, entry, s);
     const duplicate = await (await collection("settlementEntries")).findOne({ org: a.org, referenceKey: entry.referenceKey, status: { $ne: "Rejected" } }, { session: s });
     if (duplicate) throw new Error("409: This reference is already recorded for this type of transaction.");
-    await (await collection("settlementEntries")).insertOne(entry, { session: s });
+    const entries = await collection("settlementEntries");
+    if (direct) {
+      if (await entries.findOne({ org: a.org, bookingId: b._id, kind: { $in: ["Refund approved", "Refund paid"] }, status: "Pending review" }, { session: s }))
+        throw new Error("Review the existing refund submission before recording another refund.");
+      const posted = { status: "Posted", directOwnerRefund: true, reviewedById: a.id, reviewedByName: a.name, reviewedAt: now() };
+      if (p.kind === "Refund paid" && !entry.targetId) {
+        const { evidenceBytes, evidenceName, evidenceType, ...approvalData } = entry;
+        void evidenceBytes; void evidenceName; void evidenceType;
+        const approval: Row = { ...approvalData, ...posted, _id: entry._id + ":approval", kind: "Refund approved",
+          referenceKey: "Refund approved:direct:" + p.commandId, method: "Bank transfer" };
+        await validateEntry(a, b, approval, s);
+        await entries.insertOne(approval, { session: s });
+        await postLedger(a, approval, s);
+        entry.targetId = approval._id;
+      }
+      await validateEntry(a, b, entry, s);
+      Object.assign(entry, posted);
+      await entries.insertOne(entry, { session: s });
+      await postLedger(a, entry, s);
+      await syncTasks(a, b, s);
+      await alert(a, b, "owner-refund:" + entry._id, p.kind === "Refund paid" ? "Owner recorded a customer refund payment" : "Owner approved a customer refund", s);
+      await audit(a, b._id, "Owner recorded " + p.kind.toLowerCase() + " - " + p.reason, s);
+      return entry._id;
+    }
+    await validateEntry(a, b, entry, s);
+    await entries.insertOne(entry, { session: s });
     await alert(a, b, `finance-review:${entry._id}`, `Review ${entry.kind.toLowerCase()} for ${b.bookingNumber}`, s, true, a.id);
     await audit(a, b._id, `${entry.kind} submitted for owner review`, s);
     return entry._id;
@@ -134,9 +180,25 @@ export async function decideSettlement(a: Actor, input: unknown) {
     if (entry.submittedById === a.id) throw new Error("403: A different Owner must review your request.");
     if (p.decision === "Posted") await validateEntry(a, b, entry, s);
     await (await collection("settlementEntries")).updateOne({ _id: entry._id, org: a.org, version: p.version }, { $set: { status: p.decision, reviewedById: a.id, reviewedByName: a.name, reviewedAt: now(), decisionReason: p.reason }, $inc: { version: 1 } }, { session: s });
-    if (p.decision === "Posted") await (await collection("ledgerEvents")).insertOne({ _id: `settlement:${entry._id}`, org: a.org, version: 1, bookingId: b._id, type: entry.kind, entryId: entry._id, targetId: entry.targetId, amountMinor: entry.amountMinor, currency: entry.currency, baseMinor: entry.baseMinor, rate: entry.rate, actorId: a.id, createdAt: now() }, { session: s });
+    if (p.decision === "Posted") await postLedger(a, entry, s);
     await resolveTasks(a, `finance-review:${entry._id}`, s);
     await alert(a, b, `finance-decided:${entry._id}`, `${entry.kind}: ${p.decision === "Posted" ? "approved and recorded" : "rejected"}`, s);
+    if (p.decision === "Posted" && entry.kind === "Reversal" && b.status === "Cancelled") {
+      const payout = await (await collection("settlementEntries")).findOne({
+        _id: entry.targetId, org: a.org, bookingId: b._id, kind: "Refund paid",
+      }, { session: s, projection: { _id: 1 } });
+      if (payout) {
+        const totals = settlementTotals(b, await rows("settlementEntries", a, b._id, s), await rows("payments", a, b._id, s));
+        if (totals.customerCreditMinor > 0) {
+          await (await collection("bookings")).updateOne({ _id: b._id, org: a.org }, {
+            $set: { status: "Cancellation pending refund" }, $unset: { cancelledAt: "" },
+          }, { session: s });
+          b.status = "Cancellation pending refund";
+          await alert(a, b, "cancellation-refund-reopened:" + entry._id, "Refund due again after a payout reversal", s);
+          await audit(a, b._id, "Cancellation refund reopened after payout reversal", s);
+        }
+      }
+    }
     await syncTasks(a, b, s);
     await audit(a, b._id, `${entry.kind} ${p.decision.toLowerCase()} - ${p.reason}`, s);
     return entry._id;
@@ -147,12 +209,13 @@ export async function submitBookingChange(a: Actor, input: unknown) {
   const p = changeSchema.parse(input);
   return transact(async s => {
     const b = await access(a, p.bookingId, s, true);
-    if (b.status === "Cancelled") throw new Error("This booking is cancelled. Create a new booking for additional travel.");
+    if (["Cancelled", "Cancellation pending refund"].includes(b.status)) throw new Error("This booking is cancelled or awaiting its cancellation refund. Open Refunds to finish any outstanding refund.");
     const changes = await collection("bookingChanges");
     const key = `${a.org}:${p.commandId}`;
     const prior = await changes.findOne({ _id: key, org: a.org }, { session: s });
     if (prior) { if (prior.bookingId !== b._id || prior.submittedById !== a.id) throw new Error("409: Request key already used."); return key; }
     if (await changes.findOne({ org: a.org, bookingId: b._id, status: { $in: ["Pending review", "Awaiting customer"] } }, { session: s })) throw new Error("Resolve the existing change request first.");
+    if (b.status === "Trip completed" && p.kind === "Full cancellation") throw new Error("This trip is already complete. Use a booking amendment for an agreed financial adjustment.");
     const arrangements = await rows("arrangements", a, b._id, s), segments = await rows("tripSegments", a, b._id, s);
     if (p.arrangementIds.some(id => !arrangements.some(r => r._id === id)) || p.segmentIds.some(id => !segments.some(r => r._id === id)) || p.travellerIds.some(id => !b.travellers?.some((r: Row) => r.id === id))) throw new Error("Choose only services, trips and travellers from this booking.");
     if (p.kind === "Partial cancellation" && !p.arrangementIds.length && !p.segmentIds.length && !p.travellerIds.length) throw new Error("Choose the affected service, trip or traveller.");
@@ -191,30 +254,66 @@ export async function decideBookingChange(a: Actor, input: unknown) {
   });
 }
 
+const customerDecisionSchema = z.object({ id: z.string(), version: z.number().int(), accepted: z.boolean(), reference: z.string().trim().min(3).max(500), confirmedAt: z.iso.datetime() }).strict();
+
 export async function confirmBookingChange(a: Actor, input: unknown) {
-  const p = z.object({ id: z.string(), version: z.number().int(), accepted: z.boolean(), reference: z.string().trim().min(3).max(500), confirmedAt: z.iso.datetime() }).strict().parse(input);
+  const p = customerDecisionSchema.parse(input);
   if (new Date(p.confirmedAt).getTime() > Date.now() + 60000) throw new Error("Customer decision cannot be dated in the future.");
-  return transact(async s => {
+  return transact(s => applyCustomerDecision(a, p, s));
+}
+
+async function applyCustomerDecision(a: Actor, p: z.infer<typeof customerDecisionSchema>, s: ClientSession, ownerRefund?: { confirmedAmount?: number }) {
     const change = await (await collection("bookingChanges")).findOne({ _id: p.id, org: a.org }, { session: s });
     if (!change) throw new Error("404: Change request not found.");
     const b = await access(a, change.bookingId, s, true);
     if (change.status !== "Awaiting customer" || change.version !== p.version) throw new Error("409: This change is not awaiting a customer decision.");
     if (p.accepted) {
-      if (b.totalMinor !== change.previousTotalMinor || b.serviceStart !== change.previousStart || b.serviceEnd !== change.previousEnd) throw new Error("409: Booking terms changed. Reject this request and prepare a fresh one.");
+      if (b.totalMinor !== change.previousTotalMinor || (b.serviceStart || "") !== (change.previousStart || "") || (b.serviceEnd || "") !== (change.previousEnd || "")) throw new Error("409: Booking terms changed. Reject this request and prepare a fresh one.");
       const entries = await rows("settlementEntries", a, b._id, s), payments = await rows("payments", a, b._id, s);
       const totals = settlementTotals({ ...b, totalMinor: change.newTotalMinor }, entries, payments);
-      if (totals.refundPaidMinor + totals.refundPendingMinor > Math.max(0, totals.receivedMinor - change.newTotalMinor)) throw new Error("Resolve existing refund commitments before increasing the booking price.");
+      if (totals.refundPendingMinor > totals.customerCreditMinor) throw new Error("Resolve existing refund commitments before increasing the booking price.");
       const full = change.kind === "Full cancellation", partial = change.kind === "Partial cancellation";
+      if (full && b.status === "Trip completed") throw new Error("This trip has already been completed.");
+      if (full && payments.some(payment => payment.status === "Pending verification"))
+        throw new Error("Review all pending customer payments before confirming cancellation.");
+      if (full && b.paymentTracking === false && totals.customerCreditMinor > 0)
+        throw new Error("Enable payment tracking and reconcile the customer’s payments before confirming cancellation.");
+      const waitingForRefund = full && (totals.customerCreditMinor > 0 || totals.refundPendingMinor > 0);
+      if (ownerRefund && (ownerRefund.confirmedAmount ?? 0) !== totals.customerCreditMinor)
+        throw new Error("409: Review the current refund amount and confirm it before cancelling.");
+      if (ownerRefund && waitingForRefund) {
+        if (entries.some(entry => entry.status === "Pending review" && ["Refund approved", "Refund paid", "Reversal"].includes(entry.kind)))
+          throw new Error("Resolve pending refund entries before confirming cancellation.");
+        if (totals.refundableMinor > 0) {
+          const refundId = "cancellation-refund:" + change._id;
+          const approval: Row = {
+            _id: refundId, version: 1, org: a.org, bookingId: b._id, changeId: change._id,
+            kind: "Refund approved", status: "Posted", amountMinor: totals.refundableMinor,
+            baseMinor: totals.refundableMinor, currency: b.currency, baseCurrency: b.currency, rate: "1",
+            reference: b.bookingNumber + " cancellation", referenceKey: refundId,
+            reason: "Refund confirmed by the Owner when cancelling the trip.", directOwnerRefund: true,
+            submittedById: a.id, submittedByName: a.name, reviewedById: a.id, reviewedByName: a.name,
+            createdAt: p.confirmedAt, reviewedAt: p.confirmedAt, occurredAt: p.confirmedAt,
+          };
+          await (await collection("settlementEntries")).insertOne(approval, { session: s });
+          await postLedger(a, approval, s);
+          await audit(a, b._id, "Owner approved the cancellation refund", s);
+        }
+      }
       if (!full && !partial) await (await collection("readinessItems")).insertOne({ _id: `change-readiness:${change._id}`, org: a.org, version: 1, bookingId: b._id, key: `change:${change._id}`, label: "Check revised dates and services with suppliers", status: "Pending", note: change.description, createdAt: now() }, { session: s });
+      if (full) await (await collection("bookingChanges")).updateOne({ _id: change._id, org: a.org }, {
+        $set: { restoreState: { requiredAdvanceMinor: b.requiredAdvanceMinor || 0,
+          travellers: (b.travellers || []).map((traveller: Row) => ({ id: traveller.id, cancelled: !!traveller.cancelled, lead: !!traveller.lead })) } },
+      }, { session: s });
       const updatedTravellers = (b.travellers || []).map((t: Row) => ({ ...t, ...(full || (partial && change.travellerIds.includes(t.id)) ? { cancelled: true, lead: false } : {}) }));
       const activeTravellers = updatedTravellers.filter((t: Row) => !t.cancelled);
       if (activeTravellers.length && !activeTravellers.some((t: Row) => t.lead)) activeTravellers[0].lead = true;
       await (await collection("bookings")).updateOne({ _id: b._id, org: a.org }, { $set: { totalMinor: change.newTotalMinor, originalTotalMinor: b.originalTotalMinor ?? b.totalMinor,
         ...(b.paymentTracking !== false ? {
-          outstandingMinor: totals.outstandingMinor, unappliedCreditMinor: totals.customerCreditMinor, requiredAdvanceMinor: Math.min(b.requiredAdvanceMinor, change.newTotalMinor),
+          outstandingMinor: totals.outstandingMinor, unappliedCreditMinor: totals.customerCreditMinor, requiredAdvanceMinor: Math.min(b.requiredAdvanceMinor || 0, change.newTotalMinor),
         } : {}),
         travellers: updatedTravellers, ...(change.newStart ? { serviceStart: change.newStart, serviceEnd: change.newEnd } : {}),
-        ...(full ? { status: "Cancelled", cancelledAt: now() } : {}), latestChangeId: change._id, settlementOutstanding: b.paymentTracking !== false,
+        ...(full ? (waitingForRefund ? { status: "Cancellation pending refund" } : { status: "Cancelled", cancelledAt: now() }) : {}), latestChangeId: change._id, settlementOutstanding: b.paymentTracking !== false,
       } }, { session: s });
       if (change.newStart && b.enquiryId) {
         await (await collection("enquiries")).updateOne(
@@ -227,25 +326,138 @@ export async function confirmBookingChange(a: Actor, input: unknown) {
         );
       }
       if (full || partial) {
-        const af = { org: a.org, bookingId: b._id, ...(full ? {} : { _id: { $in: change.arrangementIds } }) };
-        const sf = { org: a.org, bookingId: b._id, status: { $nin: ["Completed", "In progress"] }, ...(full ? {} : { _id: { $in: change.segmentIds } }) };
+        const af = { org: a.org, bookingId: b._id, confirmationStatus: { $ne: "Cancelled" }, ...(full ? {} : { _id: { $in: change.arrangementIds } }) };
+        const sf = { org: a.org, bookingId: b._id, status: { $nin: ["Completed", "In progress", "Cancelled"] }, ...(full ? {} : { _id: { $in: change.segmentIds } }) };
         if (full || change.arrangementIds.length) await (await collection("arrangements")).updateMany(af, { $set: { confirmationStatus: "Cancelled", cancellationChangeId: change._id, cancellationVendorConfirmed: false }, $inc: { version: 1 } }, { session: s });
         if (full || change.segmentIds.length) {
-          const active = await (await collection("tripSegments")).countDocuments({ org: a.org, bookingId: b._id, status: "In progress", ...(full ? {} : { _id: { $in: change.segmentIds } }) }, { session: s });
+          const active = await (await collection("tripSegments")).countDocuments({ org: a.org, bookingId: b._id, status: { $in: ["In progress", "Started", "Picked up"] }, ...(full ? {} : { _id: { $in: change.segmentIds } }) }, { session: s });
           if (active) throw new Error("Finish or resolve the running trip segment before applying cancellation.");
           await (await collection("tripSegments")).updateMany(sf, { $set: { status: "Cancelled", cancellationChangeId: change._id }, $inc: { version: 1 } }, { session: s });
         }
         await (await collection("tasks")).updateMany({ org: a.org, bookingId: b._id, status: { $nin: ["Done", "Cancelled"] }, ...(full ? { _id: { $not: /^(finance-|settlement-|change-review:|payment:|booking:payment-exception:|operations-request:|handover:)/ } } : { $or: [{ arrangementId: { $in: change.arrangementIds } }, { segmentId: { $in: change.segmentIds } }, { _id: { $in: change.segmentIds.map((id: string) => `trip:${id}`) } }] }) }, { $set: { status: "Cancelled", note: "Booking cancellation confirmed", updatedAt: now() }, $inc: { version: 1 } }, { session: s });
       }
       await (await collection("ledgerEvents")).insertOne({ _id: `adjustment:${change._id}`, org: a.org, version: 1, bookingId: b._id, type: "Customer adjustment", amountMinor: change.newTotalMinor - b.totalMinor, currency: b.currency, changeId: change._id, createdAt: now() }, { session: s });
-      await task(a, b, `change-services:${change._id}`, "Confirm affected suppliers, penalties and updated travel documents", b.salesAssigneeId, s);
+      await task(a, b, `change-services:${change._id}`, "Confirm affected suppliers, penalties and updated travel documents", b.salesAssigneeId || b.ownerId || a.id, s);
       for (const driverId of b.operationsAssigneeIds || []) await notify(a, driverId, `trip-change:${change._id}:${driverId}`, "Your booking has changed. Check your trip details with the coordinator.", b._id, s);
     }
     await (await collection("bookingChanges")).updateOne({ _id: p.id, org: a.org }, { $set: { status: p.accepted ? "Applied" : "Customer declined", customerReference: p.reference, customerConfirmedAt: p.confirmedAt, recordedById: a.id, appliedAt: now() }, $inc: { version: 1 } }, { session: s });
     await (await collection("tasks")).updateOne({ _id: `customer-change:${p.id}`, org: a.org }, { $set: { status: "Done" }, $inc: { version: 1 } }, { session: s });
-    await alert(a, b, `change-applied:${p.id}`, p.accepted ? "Booking change applied; review services and balances" : "Customer declined booking change", s);
+    await alert(a, b, `change-applied:${p.id}`, p.accepted ? "Booking change applied. Review services and balances." : "Customer declined booking change", s);
     await audit(a, b._id, `Customer ${p.accepted ? "accepted" : "declined"} ${change.kind.toLowerCase()} - ${p.reference}`, s);
     await syncTasks(a, { ...b, totalMinor: p.accepted ? change.newTotalMinor : b.totalMinor }, s);
+}
+
+const ownerTripAction = z.object({
+  bookingId: z.string().min(1), commandId: z.uuid(), version: z.number().int(),
+  reason: z.string().trim().min(3).max(1000),
+  reference: z.string().trim().min(3).max(500),
+});
+
+export async function cancelTripAsOwner(a: Actor, input: unknown) {
+  owner(a);
+  const p = ownerTripAction.extend({ fee: amountSchema, confirmed: z.literal(true), refundDueMinor: z.number().int().nonnegative().optional() }).strict().parse(input);
+  return transact(async s => {
+    const b = await access(a, p.bookingId, s, true);
+    const changes = await collection("bookingChanges");
+    const key = a.org + ":" + p.commandId;
+    const existing = await changes.findOne({ _id: key, org: a.org }, { session: s });
+    if (existing) {
+      if (existing.bookingId !== b._id || !existing.directOwnerCancellation || existing.recordedById !== a.id ||
+          existing.newTotalMinor !== cents(p.fee) || existing.customerReference !== p.reference)
+        throw new Error("409: Request key already used.");
+      return key;
+    }
+    if (p.version !== b.version) throw new Error("409: Booking changed. Refresh before cancelling.");
+    if (["Cancelled", "Cancellation pending refund", "Trip completed"].includes(b.status))
+      throw new Error("This booking cannot be cancelled again.");
+    if (await changes.findOne({ org: a.org, bookingId: b._id, status: { $in: ["Pending review", "Awaiting customer"] } }, { session: s }))
+      throw new Error("Resolve the existing booking change first.");
+    const newTotalMinor = cents(p.fee);
+    if (newTotalMinor > b.totalMinor) throw new Error("The cancellation fee cannot exceed the agreed booking total.");
+    const confirmedAt = now();
+    await changes.insertOne({
+      _id: key, org: a.org, bookingId: b._id, version: 1, kind: "Full cancellation", directOwnerCancellation: true,
+      status: "Awaiting customer", reason: p.reason, description: "Customer agreed to cancel the entire trip.",
+      newTotalMinor, previousTotalMinor: b.totalMinor, previousStart: b.serviceStart || "", previousEnd: b.serviceEnd || "",
+      effectiveDate: new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Kolkata" }).format(new Date(confirmedAt)),
+      submittedById: a.id, createdAt: confirmedAt,
+    }, { session: s });
+    await applyCustomerDecision(a, { id: key, version: 1, accepted: true, reference: p.reference, confirmedAt }, s, { confirmedAmount: p.refundDueMinor });
+    return key;
+  });
+}
+
+export async function restoreCancelledTrip(a: Actor, input: unknown) {
+  owner(a);
+  const p = ownerTripAction.extend({ confirmed: z.literal(true) }).strict().parse(input);
+  return transact(async s => {
+    const b = await access(a, p.bookingId, s, true);
+    const changes = await collection("bookingChanges");
+    const key = a.org + ":" + p.commandId;
+    const existing = await changes.findOne({ _id: key, org: a.org }, { session: s });
+    if (existing) {
+      if (existing.bookingId !== b._id || existing.kind !== "Cancellation reversed" || existing.recordedById !== a.id)
+        throw new Error("409: Request key already used.");
+      return key;
+    }
+    if (p.version !== b.version) throw new Error("409: Booking changed. Refresh before restoring.");
+    if (!["Cancelled", "Cancellation pending refund"].includes(b.status)) throw new Error("Only a cancelled trip can be restored.");
+    const cancellation = await changes.findOne({
+      _id: b.latestChangeId, org: a.org, bookingId: b._id, kind: "Full cancellation", status: "Applied",
+    }, { session: s });
+    if (!cancellation?.restoreState || b.totalMinor !== cancellation.newTotalMinor)
+      throw new Error("The original booking details cannot be safely restored from this cancellation.");
+    const entries = await rows("settlementEntries", a, b._id, s);
+    const payments = await rows("payments", a, b._id, s);
+    const totals = settlementTotals({ ...b, totalMinor: cancellation.previousTotalMinor }, entries, payments);
+    if (payments.some(payment => payment.status === "Pending verification") || entries.some(entry => entry.status === "Pending review" && ["Refund approved", "Refund paid", "Reversal"].includes(entry.kind)))
+      throw new Error("Resolve pending payment and refund entries before restoring the trip.");
+    for (const refund of totals.obligations.filter(item => item.kind === "Refund approved" && item.remainingMinor > 0)) {
+      const released: Row = {
+        _id: key + ":release:" + refund._id, org: a.org, bookingId: b._id, version: 1,
+        kind: "Refund released", targetId: refund._id, amountMinor: refund.remainingMinor, baseMinor: refund.remainingMinor,
+        currency: refund.currency, baseCurrency: b.currency, rate: "1", referenceKey: "Refund released:" + key + ":" + refund._id,
+        reference: refund.reference, reason: "Customer agreed to restore the trip and withdraw the unpaid refund",
+        status: "Posted", submittedById: a.id, submittedByName: a.name, createdAt: now(), occurredAt: now(),
+      };
+      await (await collection("settlementEntries")).insertOne(released, { session: s });
+      await postLedger(a, released, s);
+    }
+    const prior = new Map<string, Row>(cancellation.restoreState.travellers.map((traveller: Row) => [traveller.id, traveller]));
+    const travellers = (b.travellers || []).map((traveller: Row) => prior.has(traveller.id) ? { ...traveller, ...prior.get(traveller.id) } : traveller);
+    const totalMinor = cancellation.previousTotalMinor;
+    const requiredAdvanceMinor = cancellation.restoreState.requiredAdvanceMinor;
+    const status = b.paymentTracking !== false && totals.receivedMinor - totals.refundPaidMinor < requiredAdvanceMinor ? "Awaiting advance" : "Ready for coordination";
+    const restoredAt = now();
+    await (await collection("bookings")).updateOne({ _id: b._id, org: a.org }, {
+      $set: { status, travellers, totalMinor, requiredAdvanceMinor, latestChangeId: key, operationsReleased: false,
+        operationsAssigneeIds: [], operationsReleaseAssigneeIds: [], operationsChecklist: [],
+        operationsCoordinatorId: "", operationsCoordinatorName: "", operationsCoordinationMode: "", financialException: false, restoredAt },
+      $unset: { cancelledAt: "", operationsReleasedAt: "", operationsReleasedById: "", operationsReleaseReason: "" },
+    }, { session: s });
+    await (await collection("arrangements")).updateMany({ org: a.org, bookingId: b._id, cancellationChangeId: cancellation._id, confirmationStatus: "Cancelled" }, {
+      $set: { confirmationStatus: "Draft", confirmationReference: "", holdUntil: "" }, $inc: { version: 1 },
+      $unset: { cancellationChangeId: "", cancellationVendorConfirmed: "" },
+    }, { session: s });
+    await (await collection("tasks")).updateOne({ _id: "change-services:" + cancellation._id, org: a.org, status: { $nin: ["Done", "Cancelled"] } }, {
+      $set: { status: "Cancelled", updatedAt: restoredAt }, $inc: { version: 1 },
+    }, { session: s });
+    await changes.insertOne({
+      _id: key, org: a.org, version: 1, bookingId: b._id, kind: "Cancellation reversed", status: "Applied",
+      reversesChangeId: cancellation._id, reason: p.reason, description: "Customer agreed to restore the original booking.",
+      previousTotalMinor: b.totalMinor, newTotalMinor: totalMinor, customerReference: p.reference,
+      customerConfirmedAt: restoredAt, recordedById: a.id, createdAt: restoredAt, appliedAt: restoredAt,
+      effectiveDate: restoredAt.slice(0, 10), serviceUsage: "Review services before restarting the trip.",
+    }, { session: s });
+    await (await collection("ledgerEvents")).insertOne({
+      _id: "adjustment:" + key, org: a.org, version: 1, bookingId: b._id, type: "Customer adjustment", changeId: key,
+      amountMinor: totalMinor - b.totalMinor, currency: b.currency, actorId: a.id, createdAt: restoredAt,
+    }, { session: s });
+    await syncTasks(a, { ...b, status, totalMinor }, s);
+    await task(a, b, "trip-restored:" + key, "Reconfirm suppliers, reschedule transfers and revise the service voucher", b.salesAssigneeId || b.ownerId || a.id, s);
+    await alert(a, b, "trip-restored:" + key, "Booking restored. Reconfirm the trip services before sharing travel documents.", s);
+    await audit(a, b._id, "Owner restored cancelled trip - " + p.reason, s);
+    return key;
   });
 }
 
@@ -253,6 +465,15 @@ async function syncTasks(a: Actor, b: Row, s: ClientSession) {
   if (b.paymentTracking === false) return;
   const entries = await rows("settlementEntries", a, b._id, s), payments = await rows("payments", a, b._id, s);
   const totals = settlementTotals(b, entries, payments);
+  if (b.status === "Cancellation pending refund" && totals.customerCreditMinor === 0 && totals.refundPendingMinor === 0 &&
+      !payments.some(payment => payment.status === "Pending verification")) {
+    await (await collection("bookings")).updateOne(
+      { _id: b._id, org: a.org, status: "Cancellation pending refund" },
+      { $set: { status: "Cancelled", cancelledAt: now() } }, { session: s },
+    );
+    await alert(a, b, 'cancellation-finalized:' + b.latestChangeId, "Cancellation complete. The customer refund has been recorded.", s);
+    await audit(a, b._id, "Cancellation completed after refund settlement", s);
+  }
   await (await collection("tasks")).updateMany({ org: a.org, bookingId: b._id, _id: { $regex: "^settlement-due:" }, status: { $nin: ["Done", "Cancelled"] } }, { $set: { status: "Done" }, $inc: { version: 1 } }, { session: s });
   for (const item of totals.obligations.filter(t => t.remainingMinor > 0)) await task(a, b, `settlement-due:${item._id}`, `Follow up ${item.kind.toLowerCase()}: ${item.reference}`, b.ownerId || a.id, s, item.dueAt || now());
   await (await collection("bookings")).updateOne({ _id: b._id, org: a.org }, { $set: { outstandingMinor: totals.outstandingMinor, unappliedCreditMinor: totals.customerCreditMinor, refundedMinor: totals.refundPaidMinor, refundPendingMinor: Math.max(0, totals.refundPendingMinor), settlementOutstanding: true } }, { session: s });
@@ -260,10 +481,13 @@ async function syncTasks(a: Actor, b: Row, s: ClientSession) {
 
 export async function settlementView(a: Actor, bookingId: string) {
   const b = await access(a, bookingId);
-  const entries = await (await collection("settlementEntries")).find({ org: a.org, bookingId }, { projection: { evidenceBytes: 0 } }).sort({ createdAt: -1 }).toArray();
-  const changes = await rows("bookingChanges", a, bookingId);
+  const [entries, changes, voucher] = await Promise.all([
+    (await collection("settlementEntries")).find({ org: a.org, bookingId }, { projection: { evidenceBytes: 0 } }).sort({ createdAt: -1 }).toArray(),
+    rows("bookingChanges", a, bookingId),
+    serviceVoucherChangeSummary(b),
+  ]);
   if (b.paymentTracking === false) return {
-    booking: publicBookingForRole(b, a.role), changes, entries: [], totals: settlementTotals({ totalMinor: 0 }, [], []), blockers: [],
+    booking: publicBookingForRole(b, a.role), changes, voucher, entries: [], totals: settlementTotals({ totalMinor: 0 }, [], []), blockers: [],
   };
   const totals = settlementTotals(b, entries, await rows("payments", a, bookingId));
   const blockers: string[] = [];
@@ -280,7 +504,7 @@ export async function settlementView(a: Actor, bookingId: string) {
   if (arrangements.some(r => r.responsibility === "Agency arranged" && r.costMinor > 0 && !live.some(e => e.kind === "Supplier bill" && e.arrangementId === r._id))) blockers.push("Record final supplier bills for agreed costs (including cancellation penalties).");
   if (expenses.some(r => r.type === "Expense" && (r.status === "Pending review" || (r.status === "Approved" && !live.some(e => e.kind === "Expense" && e.expenseRequestId === r._id))))) blockers.push("Resolve driver expenses and include approved expenses in settlement.");
   if (await (await collection("tasks")).countDocuments({ org: a.org, bookingId, _id: { $regex: "^change-services:" }, status: { $nin: ["Done", "Cancelled"] } })) blockers.push("Finish the affected-services review task.");
-  return { booking: publicBookingForRole(b, a.role), entries, changes, totals: a.role === "owner" ? totals : { ...totals, estimatedMarginMinor: undefined, actualCostMinor: undefined, finalProfitMinor: undefined, exchangeDifferenceMinor: undefined }, blockers };
+  return { booking: publicBookingForRole(b, a.role), entries, changes, voucher, totals: a.role === "owner" ? totals : { ...totals, estimatedMarginMinor: undefined, actualCostMinor: undefined, finalProfitMinor: undefined, exchangeDifferenceMinor: undefined }, blockers };
 }
 
 export async function closeSettlement(a: Actor, input: unknown) {
@@ -310,18 +534,23 @@ export async function closeSettlement(a: Actor, input: unknown) {
 }
 
 export async function settlementReminders() {
-  const due = await (await collection("settlementEntries")).find({ status: "Posted", kind: { $in: ["Supplier bill", "Refund approved", "Recovery expected", "Expense"] }, dueAt: { $ne: "", $lte: now() } }).limit(500).toArray();
-  let count = 0;
-  for (const e of due) {
-    const a: Actor = { id: "system", authId: "system", name: "System", role: "owner", org: e.org };
-    await transact(async s => {
-      const b = await access(a, e.bookingId, s);
-      if (b.financialClosed) return;
-      const entries = effectiveEntries(await rows("settlementEntries", a, b._id, s));
-      if (!entries.some(x => x._id === e._id) || balanceOf(e, entries) <= 0) return;
-      await notify(a, b.ownerId, `settlement-overdue:${e._id}`, `Settlement follow-up due for ${b.bookingNumber}`, b._id, s);
-      count++;
-    });
-  }
-  return count;
+  const cutoff = now();
+  const eligible = { status: "Posted", kind: { $in: ["Supplier bill", "Refund approved", "Recovery expected", "Expense"] } };
+  return processDueReminders("settlementEntries", "dueAt", cutoff, eligible, candidate =>
+    transact(async session => {
+      const booking = await (await collection("bookings")).findOne({
+        _id: candidate.bookingId, org: candidate.org, financialClosed: { $ne: true },
+      }, { session, projection: { org: 1, ownerId: 1, bookingNumber: 1 } });
+      if (!booking?.ownerId) return false;
+      const posted = await (await collection("settlementEntries")).find({
+        org: booking.org, bookingId: booking._id, status: "Posted",
+      }, { session, projection: { kind: 1, status: 1, dueAt: 1, amountMinor: 1, targetId: 1 } }).toArray();
+      const entries = effectiveEntries(posted);
+      const entry = entries.find(row => row._id === candidate._id);
+      if (!entry?.dueAt || entry.dueAt > cutoff || balanceOf(entry, entries) <= 0) return false;
+      const actor: Actor = { id: "system", authId: "system", name: "System", role: "owner", org: booking.org };
+      await notify(actor, booking.ownerId, "settlement-overdue:" + entry._id, "Settlement follow-up due for " + booking.bookingNumber, booking._id, session);
+      return true;
+    }),
+  );
 }

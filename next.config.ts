@@ -16,7 +16,7 @@ const securityHeaders = [
 const config: NextConfig = {
   poweredByHeader: false,
   compress: true,
-  outputFileTracingIncludes: { "/api/**/*": ["./src/assets/fonts/**/*", "./public/earlybird-vacations-logo.png", "./public/earlybird-vacations-mark.png"] },
+  outputFileTracingIncludes: { "/api/**/*": ["./src/assets/fonts/**/*", "./src/assets/service-voucher-v1.pdf", "./public/earlybird-vacations-logo.png", "./public/earlybird-vacations-mark.png"] },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

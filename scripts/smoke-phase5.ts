@@ -47,7 +47,7 @@ async function main() {
     if (!ownerReport.ok() || !("finance" in await ownerReport.json())) throw new Error("Owner financial report failed.");
     if ("finance" in await salesReport.json()) throw new Error("Sales report leaked agency finance.");
     if ("finance" in await operationsReport.json()) throw new Error("Operations report leaked agency finance.");
-    const csvReport = await ownerSession.ctx.request.get(`${base}/api/reports?format=csv`);
+    const csvReport = await ownerSession.ctx.request.get(`${base}/api/reports?view=register&format=csv`);
     if (!csvReport.ok() || !csvReport.headers()["content-disposition"]?.includes("attachment")) throw new Error("Report CSV download failed.");
     if (!(await ownerSession.ctx.request.get(`${base}/manifest.webmanifest`)).ok() || !(await ownerSession.ctx.request.get(`${base}/sw.js`)).ok()) throw new Error("PWA assets are unavailable.");
     const navStyle = await ownerSession.page.locator(".sidebar").evaluate((element) => ({ position: getComputedStyle(element).position, height: getComputedStyle(element).height }));
@@ -62,16 +62,18 @@ async function main() {
     await salesSession.page.getByRole("combobox", { name: "Customer" }).fill("Demo Search");
     await expect(salesSession.page.getByRole("option", { name: /Demo Search Customer/ })).toBeVisible();
     await salesSession.page.locator(".drawer").getByRole("button", { name: "Close panel", exact: true }).click();
-    const openMoney = async (page: typeof ownerSession.page) => { await page.getByRole("button", { name: "Money & changes", exact: true }).click(); await page.getByRole("button", { name: /EB-DEMO-0001/ }).click(); await expect(page.getByText("What needs attention", { exact: true })).toBeVisible(); };
+    const openMoney = async (page: typeof ownerSession.page) => { await page.getByRole("button", { name: "Booking changes", exact: true }).click(); await page.getByRole("button", { name: /EB-DEMO-0001/ }).click(); await expect(page.getByRole("navigation", { name: "Booking changes sections" })).toBeVisible(); };
     await openMoney(ownerSession.page);
-    await ownerSession.page.getByRole("button", { name: "Transactions", exact: true }).click();
+    await ownerSession.page.getByText("More options", { exact: true }).click();
+    await ownerSession.page.getByRole("button", { name: "Financial history", exact: true }).click();
     await ownerSession.page.getByLabel("Reason for this decision").fill("Checked demo hotel invoice");
     await ownerSession.page.getByRole("button", { name: "Approve & record", exact: true }).click();
     await expect(ownerSession.page.getByText("Saved successfully.", { exact: true })).toBeVisible();
     const approved = await (await database.collection("settlementEntries")).findOne({ _id: bill });
     if (approved?.status !== "Posted") throw new Error("UI approval did not persist.");
     await openMoney(salesSession.page);
-    await salesSession.page.getByRole("button", { name: "Transactions", exact: true }).click();
+    await salesSession.page.getByText("More options", { exact: true }).click();
+    await salesSession.page.getByRole("button", { name: "Financial history", exact: true }).click();
     await salesSession.page.getByRole("button", { name: "Record a financial entry" }).click();
     await salesSession.page.getByLabel("What would you like to record?").selectOption("Supplier payment");
     await salesSession.page.getByLabel("Original approved entry").selectOption(bill!);
@@ -87,15 +89,15 @@ async function main() {
     const unauthenticated = await fetch(`${base}/api/settlements/demo-booking`); if (unauthenticated.status !== 401) throw new Error("Anonymous access was not rejected.");
     const snapshot = await (await driverSession.ctx.request.get(`${base}/api/crm`)).json();
     if (snapshot.bookings.some((b: any) => "totalMinor" in b || "outstandingMinor" in b || "agreementSnapshot" in b)) throw new Error("Driver snapshot leaks finance fields.");
-    await expect(driverSession.page.getByRole("button", { name: "Money & changes", exact: true })).toHaveCount(0);
+    await expect(driverSession.page.getByRole("button", { name: "Booking changes", exact: true })).toHaveCount(0);
     await mkdir("output/qa", { recursive: true });
     await ownerSession.page.getByRole("button", { name: "Overview", exact: true }).click();
     await ownerSession.page.screenshot({ path: "output/qa/phase5-owner-desktop.png", fullPage: true });
     await salesSession.page.setViewportSize({ width: 390, height: 844 });
     const mobileNav = salesSession.page.getByRole("navigation", { name: "Primary mobile navigation" });
     await expect(mobileNav).toBeVisible();
-    await expect(mobileNav.getByRole("button", { name: "Today" })).toBeVisible();
-    await expect(mobileNav.getByRole("button", { name: "Leads" })).toBeVisible();
+    await expect(mobileNav.getByRole("button", { name: "Overview" })).toBeVisible();
+    await expect(mobileNav.getByRole("button", { name: "Enquiries" })).toBeVisible();
     await expect(mobileNav.getByRole("button", { name: "Tasks" })).toBeVisible();
     await expect(mobileNav.getByRole("button", { name: "Bookings" })).toBeVisible();
     await expect(salesSession.page.locator(".sidebar")).toBeHidden();
@@ -104,17 +106,17 @@ async function main() {
     await expect(more).toBeVisible();
     await expect(more.getByRole("button", { name: "Customers" })).toBeVisible();
     await expect(more.getByRole("button", { name: "Quotations" })).toBeVisible();
-    await expect(more.getByRole("button", { name: "Money & changes" })).toBeVisible();
+    await expect(more.getByRole("button", { name: "Booking changes" })).toBeVisible();
     await salesSession.page.screenshot({ path: "output/qa/phase5-sales-mobile-more.png" });
-    await more.getByRole("button", { name: "Money & changes" }).click();
-    await salesSession.page.getByRole("button", { name: "Booking changes", exact: true }).click();
+    await more.getByRole("button", { name: "Booking changes" }).click();
+    await salesSession.page.getByRole("button", { name: /EB-DEMO-0001.*Demo Search Customer/ }).click();
     await salesSession.page.getByRole("button", { name: "Request a change or cancellation" }).click();
     if (await salesSession.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) throw new Error("Mobile layout has horizontal overflow.");
     await salesSession.page.screenshot({ path: "output/qa/phase5-sales-mobile.png", fullPage: true });
     await salesSession.ctx.setOffline(true); await expect(salesSession.page.getByRole("alert").filter({ hasText: "You are offline" })).toBeVisible(); await salesSession.ctx.setOffline(false);
-    for (const label of ["Today", "Leads", "Tasks", "Bookings"]) {
+    for (const label of ["Overview", "Enquiries", "Tasks", "Bookings"]) {
       await mobileNav.getByRole("button", { name: label, exact: true }).click();
-      await expect(salesSession.page.getByRole("heading", { name: label === "Leads" ? "Enquiries" : label, exact: true }).first()).toBeVisible();
+      await expect(salesSession.page.getByRole("heading", { name: label, exact: true }).first()).toBeVisible();
       if (await salesSession.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) throw new Error(`${label} has mobile horizontal overflow.`);
     }
     await driverSession.page.setViewportSize({ width: 390, height: 844 });
@@ -124,9 +126,9 @@ async function main() {
     await driverNav.getByRole("button", { name: "More" }).click();
     const driverMore = driverSession.page.getByRole("dialog", { name: "More navigation" });
     await expect(driverMore.getByText("Operations staff", { exact: true })).toBeVisible();
-    await expect(driverMore.getByRole("button", { name: "Money & changes" })).toHaveCount(0);
+    await expect(driverMore.getByRole("button", { name: "Booking changes" })).toHaveCount(0);
     await driverMore.getByRole("button", { name: "Close", exact: true }).click();
-    for (const label of ["Today", "Trips", "Tasks", "Alerts"]) {
+    for (const label of ["Overview", "Trips", "Tasks", "Alerts"]) {
       await driverNav.getByRole("button", { name: label, exact: true }).click();
       if (await driverSession.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) throw new Error(`Operations ${label} has mobile horizontal overflow.`);
     }

@@ -3,7 +3,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic";
 import { usePathname, useRouter } from "next/navigation";
 import { canOpenWorkspace, isRecordWorkspace, workspaceViews as routeViews, type View } from "@/lib/workspace-access";
-import { alertDestination } from "@/lib/alert-destination";
+import { alertDestination, type AlertTab } from "@/lib/alert-destination";
+import { clearUnsavedEdits, confirmDiscardEdits, useUnsavedEdits } from "./unsaved-edits";
 import { Dashboard } from "./dashboard";
 import type { workspaceOverview } from "@/server/overview";
 import { authClient } from "@/lib/auth-client";
@@ -149,8 +150,10 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
   const [pathWorkspace, pathRecord] = pathname.split("/").filter(Boolean);
   let pathRecordId = pathWorkspace && isRecordWorkspace(pathWorkspace) ? pathRecord || "" : "";
   try { pathRecordId = decodeURIComponent(pathRecordId); } catch { /* Invalid IDs show the not-found state. */ }
-  const requestId = useRef(0);
+  const workspaceRequest = useRef<AbortController | null>(null);
   const openingAlert = useRef(false);
+  const moreDialog = useRef<HTMLDialogElement>(null);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
   const [snap, setSnap] = useState<Snap | null>(null),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
@@ -166,7 +169,9 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
   const scope = activeCustomerId || quoteId || view === "package-templates" ? "shell" : view;
   const recordId = pathWorkspace === view ? pathRecordId : "";
   const load = useCallback(async () => {
-    const currentRequest = ++requestId.current;
+    workspaceRequest.current?.abort();
+    const controller = new AbortController();
+    workspaceRequest.current = controller;
     try {
       const params = new URLSearchParams({
         scope,
@@ -180,8 +185,8 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
         from: listFilters.from,
         to: listFilters.to,
       });
-      const r = await fetch(`/api/crm?${params}`, { cache: "no-store" });
-      if (currentRequest !== requestId.current) return;
+      const r = await fetch(`/api/crm?${params}`, { cache: "no-store", signal: controller.signal });
+      if (controller.signal.aborted) return;
       if (r.status === 401) {
         setSnap(null);
         return;
@@ -196,13 +201,16 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
         return;
       }
       const j = await r.json();
-      if (currentRequest !== requestId.current) return;
+      if (controller.signal.aborted) return;
       if (!r.ok) throw new Error(j.error);
       setSnap(j);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not load workspace");
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Could not load workspace");
     } finally {
-      if (currentRequest === requestId.current) setLoading(false);
+      if (workspaceRequest.current === controller) {
+        workspaceRequest.current = null;
+        if (!controller.signal.aborted) setLoading(false);
+      }
     }
   }, [debouncedSearch, listFilters, recordId, router, scope, view]);
   useEffect(() => {
@@ -247,19 +255,25 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
     connection();
     window.addEventListener("online", connection);
     window.addEventListener("offline", connection);
-    return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); window.removeEventListener("online", refresh); window.removeEventListener("online", connection); window.removeEventListener("offline", connection); };
+    return () => {
+      workspaceRequest.current?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("online", connection);
+      window.removeEventListener("offline", connection);
+    };
   }, [load, view]);
   useEffect(() => {
     if (!moreOpen) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMoreOpen(false);
-    };
-    window.addEventListener("keydown", close);
+    const dialog = moreDialog.current;
+    if (!dialog?.open) dialog?.showModal();
     return () => {
+      dialog?.close();
       document.body.style.overflow = previous;
-      window.removeEventListener("keydown", close);
+      if (moreTrigger.current?.getClientRects().length) moreTrigger.current.focus();
     };
   }, [moreOpen]);
   useEffect(() => {
@@ -334,18 +348,21 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
   const mobilePrimaryIds = new Set(mobilePrimary.map(([id]) => id));
   const mobileSecondary = nav.filter(([id]) => !mobilePrimaryIds.has(id));
   const secondaryActive = mobileSecondary.some(([id]) => id === view);
-  const openView = (next: View, recordId?: string) => {
+  const openView = (next: View, recordId?: string, tab?: AlertTab) => {
     if (!canOpenWorkspace(role, next)) return;
+    const openRecord = recordId && (next === "quotations" || next === "enquiries" || isRecordWorkspace(next));
+    const returnToList = next === view && ((next === "staff" && activityMemberId) || (next === "enquiries" && enquiryId) || (next === "quotations" && quoteId) || (isRecordWorkspace(next) && pathRecordId));
+    if ((openRecord || returnToList || next !== view || activeCustomerId) && !confirmDiscardEdits()) return;
     setMoreOpen(false);
     setMobileSearch(false);
-    if (recordId && (next === "quotations" || next === "enquiries" || isRecordWorkspace(next))) {
-      const target = `/${next}/${encodeURIComponent(recordId)}`;
-      if (target === pathname) return;
+    if (openRecord) {
+      const target = `/${next}/${encodeURIComponent(recordId)}` + (tab ? "?tab=" + tab : "");
+      if (target === pathname + window.location.search) return;
       window.history.pushState(null, "", target);
       window.scrollTo(0, 0);
       return;
     }
-    if (next === view && ((next === "staff" && activityMemberId) || (next === "enquiries" && enquiryId) || (next === "quotations" && quoteId) || (isRecordWorkspace(next) && pathRecordId))) {
+    if (returnToList) {
       if (next === "quotations") setLoading(true);
       window.history.pushState(null, "", `/${next}`);
       return;
@@ -365,9 +382,9 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
     openingAlert.current = true;
     try {
       if (!read) await api("read", {}, { id });
-      const [destination, target] = alertDestination(role, id, alertRecordId);
+      const [destination, target, tab] = alertDestination(role, id, alertRecordId);
       if (destination === view && !target) await load();
-      else openView(destination, target);
+      else openView(destination, target, tab);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not open alert.");
     } finally {
@@ -376,9 +393,11 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
   };
   const focusedLoading = isRecordWorkspace(view) && (snap.scope !== scope || (snap.recordId || "") !== recordId);
   const recordMissing = Boolean(recordId && (view === "tasks" ? !snap.tasks.length : !snap.bookings.length));
-  const searchable = view !== "dashboard" && !recordId && !activeCustomerId && !quoteId && view !== "package-templates" && view !== "payments";
+  const searchable = ["enquiries", "customers", "quotations", "bookings", "operations", "settlements", "tasks"].includes(view) && !recordId && !activeCustomerId && !enquiryId && !quoteId;
   const signOut = async () => {
+    if (!confirmDiscardEdits()) return;
     await authClient.signOut();
+    clearUnsavedEdits();
     location.reload();
   };
   return (
@@ -486,10 +505,10 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
           </div>
         )}
         {error && (
-          <div className="toast error">
-            <AlertCircle />
+          <div className="toast error" role="alert">
+            <AlertCircle aria-hidden="true" />
             {error}
-            <button onClick={() => setError("")}>
+            <button aria-label="Dismiss error" onClick={() => setError("")}>
               <X />
             </button>
           </div>
@@ -593,6 +612,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
         ))}
         <button
           type="button"
+          ref={moreTrigger}
           className={moreOpen || secondaryActive ? "active" : ""}
           aria-expanded={moreOpen}
           onClick={() => { setMobileSearch(false); setMoreOpen(true); }}
@@ -602,8 +622,11 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
         </button>
       </nav>
       {moreOpen && (
-        <div className="mobile-more-wrap" role="dialog" aria-modal="true" aria-label="More navigation">
-          <button className="mobile-more-scrim" aria-label="Close more navigation" onClick={() => setMoreOpen(false)} />
+        <dialog className="mobile-more-wrap" ref={moreDialog} aria-label="More navigation" onCancel={event => {
+          event.preventDefault();
+          setMoreOpen(false);
+        }}>
+          <button className="mobile-more-scrim" tabIndex={-1} aria-label="Close more navigation" onClick={() => setMoreOpen(false)} />
           <section className="mobile-more-sheet">
             <div className="sheet-handle" />
             <header>
@@ -627,7 +650,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
               <button className="button secondary" onClick={signOut}><LogOut /> Sign out</button>
             </div>
           </section>
-        </div>
+        </dialog>
       )}
     </div>
   );
@@ -662,9 +685,9 @@ const filterStatuses: Partial<Record<View, string[]>> = {
   customers: ["Ready", "Needs review"],
   enquiries: ["New", "Contacting", "Gathering details", "Quote requested", "Quote sent", "Won", "On hold", "Lost", "Needs review"],
   quotations: ["Requested", "Draft", "Needs information", "Pending approval", "Approved", "Sent", "On hold", "Changes requested", "Accepted", "Rejected", "Expired", "Superseded"],
-  bookings: ["Ready for coordination", "Awaiting advance", "Ready for operations release", "Pending confirmation", "In progress", "Trip completed", "Cancelled"],
-  operations: ["Pending confirmation", "In progress", "Trip completed", "Cancelled"],
-  settlements: ["Ready for coordination", "Awaiting advance", "Ready for operations release", "Pending confirmation", "In progress", "Trip completed", "Cancelled"],
+  bookings: ["Ready for coordination", "Awaiting advance", "Ready for operations release", "Pending confirmation", "In progress", "Trip completed", "Cancellation pending refund", "Cancelled"],
+  operations: ["Pending confirmation", "In progress", "Trip completed", "Cancellation pending refund", "Cancelled"],
+  settlements: ["Ready for coordination", "Awaiting advance", "Ready for operations release", "Pending confirmation", "In progress", "Trip completed", "Cancellation pending refund", "Cancelled"],
   tasks: ["To do", "In progress", "Waiting", "Done", "Cancelled"],
   notifications: ["Unread", "Read"],
 };
@@ -1156,6 +1179,7 @@ function Enquiries({
         reviewNeeded: Boolean(data.reviewNeeded),
       };
       await api("enquiry", payload, { id: edit?._id, version: edit?.version, logContact: data.logContact === true });
+      setBaseline(JSON.stringify(data));
       if (detailId) { setFeedback("Enquiry saved."); setRevision((value) => value + 1); }
       else setOpen(false);
       await reload();
@@ -1208,7 +1232,9 @@ function Enquiries({
   };
   const followUp = activity?.followUp;
   const followUpOpen = followUp && ["To do", "In progress", "Waiting"].includes(followUp.status);
-  const dirty = Boolean(detailId && edit && baseline !== JSON.stringify(data));
+  const dirty = Boolean(open && baseline && baseline !== JSON.stringify(data));
+  const customerDraftDirty = quickCustomer && Object.values(customerDraft).some(value => value.trim());
+  useUnsavedEdits(dirty || customerDraftDirty);
   const linked = activity?.quotes || [];
   const activeQuote = linked.find((quote) => activeQuoteStatuses.includes(quote.status));
   const requestBlocked = quoteRequestBlock({ stage: edit?.stage, reviewNeeded: edit?.reviewNeeded });
@@ -1228,7 +1254,7 @@ function Enquiries({
       if (error instanceof Error && error.message.includes("active quotation")) setRevision((value) => value + 1);
     } finally { setQuoteBusy(false); }
   }
-  const back = () => { if (!customerWrite.current) window.history.pushState(null, "", "/enquiries"); };
+  const back = () => { if (!customerWrite.current && confirmDiscardEdits()) window.history.pushState(null, "", "/enquiries"); };
   const Frame = detailId ? EnquiryPageFrame : Drawer;
   return (
     <>
@@ -1291,7 +1317,7 @@ function Enquiries({
       {open && (
         <Frame
           title={edit ? "Edit enquiry" : "Capture enquiry"}
-          close={detailId ? back : () => { if (!customerWrite.current) setOpen(false); }}
+          close={detailId ? back : () => { if (!customerWrite.current && confirmDiscardEdits()) setOpen(false); }}
           wide
         >
           <form className="form-grid" onSubmit={save}>
@@ -1300,7 +1326,7 @@ function Enquiries({
             </p>
             {feedback && <p className="enquiry-feedback span" role="status">{feedback}</p>}
             {edit && <div className="enquiry-summary span">
-              <h3>{pickedCustomer?.name || customers[edit.customerId]?.name || "Customer"}{edit.destination ? ` · ${edit.destination}` : ""}</h3>
+              <h3 className="record-title"><span>{pickedCustomer?.name || customers[edit.customerId]?.name || "Customer"}</span>{edit.destination && <span className="record-title-name">{edit.destination}</span>}</h3>
               <b>{trackStatus} · Lead: {s.staff.find((person) => person._id === edit.assigneeId)?.name || "Team member"}</b>
               <p>{followUpOpen ? `${Date.parse(followUp.dueAt) < checkedAt ? "Overdue" : "Due"}: ${followUp.title} · ${moneyDate(followUp.dueAt)} IST` : activity ? "No open follow-up." : ""}</p>
               {followUpOpen && <button type="button" className="button secondary" onClick={() => setSection("activity")}>Update follow-up</button>}
@@ -2476,6 +2502,15 @@ function CustomerSearch({ value, set, selected, onChoose, disabled }: {
   const [results, setResults] = useState<Row[]>([]);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [activeOption, setActiveOption] = useState(-1);
+  const [attempt, setAttempt] = useState(0);
+  const showResults = open && text.trim().length >= 2 && !value;
+
+  useEffect(() => {
+    if (showResults && activeOption >= 0)
+      document.getElementById(listId + "-" + activeOption)?.scrollIntoView({ block: "nearest" });
+  }, [activeOption, listId, showResults]);
 
   useEffect(() => {
     if (selected?.name) setText(selected.name);
@@ -2483,6 +2518,8 @@ function CustomerSearch({ value, set, selected, onChoose, disabled }: {
 
   useEffect(() => {
     const query = text.trim();
+    setFailed(false);
+    setActiveOption(-1);
     if (!open || query.length < 2 || (value && query === selected?.name)) {
       setResults([]);
       setLoading(false);
@@ -2502,7 +2539,7 @@ function CustomerSearch({ value, set, selected, onChoose, disabled }: {
         if (!response.ok) throw new Error(body.error || "Customer search failed");
         if (active) setResults(body.results || []);
       } catch {
-        if (active) setResults([]);
+        if (active) setFailed(true);
       } finally {
         if (active) setLoading(false);
       }
@@ -2511,7 +2548,7 @@ function CustomerSearch({ value, set, selected, onChoose, disabled }: {
       window.clearTimeout(timer);
       active = false;
     };
-  }, [open, selected?.name, text, value]);
+  }, [attempt, open, selected?.name, text, value]);
 
   const choose = (customer: Row) => {
     if (disabled) return;
@@ -2523,23 +2560,39 @@ function CustomerSearch({ value, set, selected, onChoose, disabled }: {
   };
 
   return (
-    <label className="field customer-search">
-      <span>Customer *</span>
+    <div className="field customer-search" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+    }}>
+      <label htmlFor={listId + "-input"}>Customer *</label>
       <div className="customer-search-control">
         <Search aria-hidden="true" />
         <input
+          id={listId + "-input"}
           role="combobox"
           aria-label="Customer"
           aria-required="true"
-          aria-expanded={open && text.trim().length >= 2}
-          aria-controls={listId}
+          aria-expanded={showResults}
+          aria-controls={showResults ? listId : undefined}
+          aria-activedescendant={showResults && results[activeOption] ? listId + "-" + activeOption : undefined}
           aria-autocomplete="list"
           autoComplete="off"
           disabled={disabled}
           placeholder="Search by name, phone or email"
           value={text}
           onFocus={() => setOpen(true)}
-          onBlur={() => window.setTimeout(() => setOpen(false), 120)}
+          onKeyDown={event => {
+            if (event.key === "Escape" && showResults) { event.preventDefault(); setOpen(false); setActiveOption(-1); }
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              setOpen(true);
+              if (results.length) setActiveOption(index => event.key === "ArrowDown"
+                ? Math.min(index + 1, results.length - 1) : index < 0 ? results.length - 1 : Math.max(index - 1, 0));
+            }
+            if (event.key === "Enter" && showResults) {
+              event.preventDefault();
+              if (results[activeOption]) choose(results[activeOption]);
+            }
+          }}
           onChange={(event) => {
             setText(event.target.value);
             set("");
@@ -2548,16 +2601,24 @@ function CustomerSearch({ value, set, selected, onChoose, disabled }: {
         />
         {loading && <RefreshCw className="customer-search-spinner" aria-label="Searching" />}
       </div>
-      {open && text.trim().length >= 2 && !value && (
+      {showResults && failed && <div role="status">
+        <p>Customer search is temporarily unavailable.</p><button type="button" className="button secondary" onClick={() => {
+          document.getElementById(listId + "-input")?.focus();
+          setAttempt(count => count + 1);
+        }}>Retry customer search</button>
+      </div>}
+      {showResults && (
         <div className="customer-search-results" id={listId} role="listbox">
-          {!loading && results.length === 0 && (
+          {!loading && !failed && results.length === 0 && (
             <p>No permitted customer found. Try a name, phone or email.</p>
           )}
-          {results.map((customer) => (
+          {results.map((customer, index) => (
             <button
               type="button"
               role="option"
-              aria-selected="false"
+              id={listId + "-" + index}
+              tabIndex={-1}
+              aria-selected={activeOption === index}
               key={customer._id}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => choose(customer)}
@@ -2576,7 +2637,7 @@ function CustomerSearch({ value, set, selected, onChoose, disabled }: {
           ? `Selected: ${selected?.name || text || "customer"}`
           : "Type at least 2 characters, then choose a result."}
       </small>
-    </label>
+    </div>
   );
 }
 function Select({ label, value, set, options, disabled = false, required = false, hint = "" }: any) {

@@ -50,7 +50,7 @@ export function effectiveEntries(entries: Entry[]) {
 export function balanceOf(target: Entry, entries: Entry[]) {
   const childKinds: Record<string, string[]> = {
     "Supplier bill": ["Supplier payment", "Supplier credit"], "Recovery expected": ["Recovery received", "Recovery credit"],
-    "Refund approved": ["Refund paid"], Expense: ["Expense paid"],
+    "Refund approved": ["Refund paid", "Refund released"], Expense: ["Expense paid"],
   };
   return target.amountMinor - entries.filter(e => e.targetId === target._id && (childKinds[target.kind] || []).includes(e.kind)).reduce((n, e) => n + e.amountMinor, 0);
 }
@@ -58,7 +58,7 @@ export function settlementTotals(booking: Entry, all: Entry[], payments: Entry[]
   const entries = effectiveEntries(all);
   const sum = (kind: string, field = "baseMinor") => entries.filter(e => e.kind === kind).reduce((n, e) => n + Number(e[field]), 0);
   const received = payments.filter(p => p.status === "Verified").reduce((n, p) => n + p.amountMinor, 0);
-  const refundPaid = sum("Refund paid"), refundApproved = sum("Refund approved");
+  const refundPaid = sum("Refund paid"), refundApproved = sum("Refund approved") - sum("Refund released");
   const credits = Math.max(0, received - booking.totalMinor);
   const obligations: (Entry & { remainingMinor: number })[] = entries.filter(e => ["Supplier bill", "Recovery expected", "Refund approved", "Expense"].includes(e.kind)).map(e => ({ ...e, remainingMinor: balanceOf(e, entries) }));
   const supplierCost = sum("Supplier bill") - sum("Supplier credit") - sum("Recovery expected");

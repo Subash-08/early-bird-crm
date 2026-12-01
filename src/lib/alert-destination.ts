@@ -1,12 +1,16 @@
 import type { Actor } from "./domain";
 import type { View } from "./workspace-access";
 
-export function alertDestination(role: Actor["role"], key: string, recordId?: string): [View, string?] {
+export type AlertTab = "refunds" | "transactions";
+export function alertDestination(role: Actor["role"], key: string, recordId?: string): [View, string?, AlertTab?] {
+  if (key.startsWith("trip-restored:")) return role === "operations" ? ["notifications"] : ["bookings", recordId];
   if (key.startsWith("attendance-")) return ["attendance"];
   if (/^(trip[:\-]|operations-|incident:|collection:|handover:|readiness:|booking:ops:)/.test(key))
     return ["operations", recordId];
   if (role !== "operations") {
-    if (/^(settlement-|change-|customer-change:)/.test(key)) return ["settlements"];
+    if (recordId && /^(owner-refund:|cancellation-finalized:|cancellation-refund-reopened:)/.test(key)) return ["settlements", recordId, "refunds"];
+    if (recordId && /^(finance-review:|finance-decided:)/.test(key)) return ["settlements", recordId, "transactions"];
+    if (/^(settlement-|change-|customer-change:)/.test(key)) return ["settlements", recordId];
     if (/^(booking:|invoice:|payment:|finance-|feedback:)/.test(key)) return ["bookings", recordId];
     if (/^quote/.test(key)) return ["quotations", recordId];
     if (/^(enquiry-team:|follow:)/.test(key)) return ["enquiries", recordId];

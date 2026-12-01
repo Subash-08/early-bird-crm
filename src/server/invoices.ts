@@ -109,7 +109,8 @@ export async function saveInvoiceDraft(a: Actor, input: unknown) {
       await collection("bookings")
     ).findOne({ _id: draft.bookingId, org: a.org }, { session });
     if (!booking) throw new Error("404: Booking not found.");
-    if (booking.status === "Cancelled") throw new Error("A cancelled booking cannot edit its trip invoice. Open Booking changes.");
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status))
+      throw new Error("The trip invoice is locked during cancellation. Open Booking changes.");
     if (booking.financialClosed)
       throw new Error("Financial settlement is closed. Reopen it before editing the invoice.");
     await (await collection("bookings")).updateOne(

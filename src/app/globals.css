@@ -974,6 +974,7 @@ button.table-row:hover {
   text-align: left;
   cursor: pointer;
 }
+.customer-search-results button[aria-selected="true"],
 .customer-search-results button:hover,
 .customer-search-results button:focus-visible {
   background: var(--blue-soft);
@@ -1867,12 +1868,21 @@ button.table-row:hover {
     font-style: normal;
     font-weight: 800;
   }
-  .mobile-more-wrap {
+  .mobile-more-wrap[open] {
     display: block;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
     position: fixed;
     inset: 0;
     z-index: 70;
   }
+  .mobile-more-wrap::backdrop { background: transparent; }
   .mobile-more-scrim {
     position: absolute;
     inset: 0;
@@ -2230,11 +2240,11 @@ button.table-row:hover {
   color: var(--navy);
 }
 .quote-table {
-  min-width: 820px;
+  min-width: 680px;
 }
 .quote-row {
   display: grid;
-  grid-template-columns: 1.4fr 1fr 0.8fr 0.75fr 0.8fr 25px;
+  grid-template-columns: minmax(230px, 2fr) 0.8fr 0.75fr 0.8fr 25px;
   gap: 15px;
   align-items: center;
   width: 100%;
@@ -4218,13 +4228,42 @@ dialog.ops-drawer::backdrop {
 
 .changes-loading { margin-top: 16px; padding: 22px; }
 .changes-loading p { display: flex; gap: 8px; align-items: center; }
-.changes-main-tabs { margin-block: 18px; align-items: center; flex-wrap: wrap; }
+.changes-main-tabs {
+  margin-block: 18px;
+  align-items: flex-end;
+  gap: 14px;
+  border-bottom: 1px solid var(--line, #cddce9);
+}
+.changes-main-tabs .changes-tab {
+  appearance: none;
+  min-height: 44px;
+  padding: 10px 4px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: var(--ink, #344f68);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+.changes-main-tabs .changes-tab:hover { color: var(--blue, #1735a0); }
+.changes-main-tabs .changes-tab[aria-pressed="true"] {
+  border-bottom-color: var(--blue, #1735a0);
+  color: var(--blue, #1735a0);
+  font-weight: 800;
+}
+.changes-main-tabs .changes-tab:focus-visible {
+  outline: 2px solid var(--blue, #1735a0);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
 .changes-main-tabs details { margin-left: auto; padding: 8px; }
 .changes-main-tabs summary { cursor: pointer; font-weight: 650; color: #344f68; }
 .changes-main-tabs details[open] > div { margin-top: 10px; }
 .changes-page-head { margin-top: 16px; }
 @media(max-width:600px) {
- .changes-main-tabs > button { flex: 1 1 140px; }
+ .changes-main-tabs .changes-tab { flex: 0 1 auto; text-align: left; }
  .changes-main-tabs details { margin-left: 0; width: 100%; }
  .settlement-actions { flex-wrap: wrap; }
  .settlement-actions .button { flex: 1 1 140px; }
@@ -4240,6 +4279,14 @@ dialog.ops-drawer::backdrop {
 .invoice-live-preview .invoice-paper-tools,.invoice-live-preview .invoice-paper a,.invoice-live-preview .invoice-paper-field > span,.invoice-live-preview select,.invoice-live-preview button { display:none; }
 .invoice-live-preview .invoice-paper { margin:0; }
 .invoice-live-preview .invoice-paper-table { min-width:560px; }
+.cancellation-refund-summary.settlement-help {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.invoice-preview-scroll-help { display: none; }
+@media (max-width: 760px) {
+  .invoice-preview-scroll-help { display: block; margin: 0 0 8px; }
+}
 @media(max-width:1100px){.invoice-edit-preview-layout{grid-template-columns:1fr;}}
 
 .invoice-edit-status { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; padding:14px; margin-bottom:16px; border:1px solid #c6d7e5; border-radius:10px; background:#eef5fa; }
@@ -4257,3 +4304,55 @@ dialog.ops-drawer::backdrop {
 .payment-register-row,.payment-currency-summary{padding:18px;margin-block:14px}.payment-register-row .booking-record-links{margin-top:14px}
 
 .payment-currency-summary .quote-metrics article{min-width:0;align-items:flex-start;flex-direction:column;gap:6px}.payment-currency-summary .quote-metrics b{font-size:clamp(16px,1.7vw,22px);overflow-wrap:anywhere}.payment-register-row{min-width:0;overflow-wrap:anywhere}
+
+.service-voucher-editor { border: 0; padding: 0; margin: 18px 0; min-width: 0; }
+.service-voucher-editor legend { font-weight: 700; margin-bottom: 12px; }
+.service-voucher-editor summary { cursor: pointer; }
+.service-voucher-editor .settlement-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.service-voucher-editor .settlement-field :is(input,textarea) { min-width: 0; }
+.service-voucher-editor .check { margin: 16px 0; }
+.service-voucher-row { border-top: 1px solid var(--line); padding-top: 12px; margin: 12px 0; }
+@media (max-width: 760px) { .service-voucher-editor .settlement-form-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.booking-document-panel { padding: clamp(16px, 3vw, 28px); }
+.booking-document-panel h3, .booking-document-row h4 { margin: 0; }
+.booking-document-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 0; border-top: 1px solid var(--line); }
+.booking-document-row p { margin: 5px 0; overflow-wrap: anywhere; }
+.booking-document-row small { color: var(--muted); }
+.payment-row-reversed .payment-amount b { color: var(--muted); }
+@media (max-width: 600px) {
+  .booking-document-row { align-items: flex-start; flex-direction: column; gap: 8px; }
+}
+
+/* Keep form controls clear of the fixed mobile navigation when focused. */
+@media (max-width: 760px) {
+  html { scroll-padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
+  .settlement-section :is(input, textarea, select, button) { scroll-margin-bottom: 88px; }
+}
+.settlement-section label.settlement-checks {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+.settlement-section label.settlement-checks > input { margin: 2px 0 0; }
+
+.record-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+.record-title-name {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.booking-card > div, .settlement-booking > div, .quote-row > span { min-width: 0; }
+.eyebrow .record-title-name { text-transform: none; letter-spacing: normal; }

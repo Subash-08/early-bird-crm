@@ -17,7 +17,7 @@ export function BookingTripActions({ booking, actor, busy, run, pendingMinor = 0
   const paymentAttention = booking.paymentTracking !== false && (balance > 0 || awaitingVerification > 0);
   const money = (amount:number) => new Intl.NumberFormat("en-IN",{style:"currency",currency:booking.currency || "INR"}).format(amount/100);
   const [error, setError] = useState("");
-  const terminal = ["Cancelled", "Trip completed"].includes(booking.status) || booking.financialClosed;
+  const terminal = ["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status) || booking.financialClosed;
   const hasDates = Boolean(booking.serviceStart || booking.serviceEnd);
   const directUpdate = hasDates && actor.role === "owner";
   const unchanged = start === booking.serviceStart && end === booking.serviceEnd;

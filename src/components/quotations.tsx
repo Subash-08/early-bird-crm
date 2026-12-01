@@ -3,7 +3,9 @@ import { earlyBirdQuoteBrand as quoteBrand } from "@/lib/quote-branding";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { RecordTitle } from "./record-title";
 import { quoteStatusLabel } from "@/lib/quote-status-label";
+import { confirmDiscardEdits, useUnsavedEdits } from "./unsaved-edits";
 import dynamic from "next/dynamic";
 import { quoteTextDocument, quoteTextRuns } from "@/lib/quote-rich-text";
 
@@ -34,6 +36,7 @@ import {
 
 type Row = Record<string, any> & { _id: string; version: number };
 function openQuotation(id: string) {
+  if (!confirmDiscardEdits()) return;
   window.history.pushState(null, "", `/quotations/${encodeURIComponent(id)}`);
   window.scrollTo(0, 0);
 }
@@ -161,8 +164,7 @@ export function Quotations({
       <section className="panel table-panel">
         <div className="quote-table">
           <div className="quote-row quote-head">
-            <span>Quotation</span>
-            <span>Customer</span>
+            <span>Quotation and customer</span>
             <span>Status</span>
             <span>PDF</span>
             <span>Valid until</span>
@@ -175,12 +177,11 @@ export function Quotations({
               onClick={() => openQuotation(r._id)}
             >
               <span>
-                <b>{r.quoteNumber}</b>
+                <b><RecordTitle reference={r.quoteNumber} name={customers[r.customerId]?.name} /></b>
                 <small>
                   Version {r.quoteVersion} · {r.content?.title}
                 </small>
               </span>
-              <span>{customers[r.customerId]?.name || "Customer"}</span>
               <span>
                 <Status value={r.status} />
               </span>
@@ -327,8 +328,11 @@ export function LinkedQuote({ quoteId, actor }: {
   const current = details?.quote._id === quoteId ? details : null;
   return <section className="panel enquiry-page-frame quotation-page-frame">
     <header className="panel-head">
-      <div><p>Quotation workspace</p><h2>{current ? `${current.quote.quoteNumber} · Version ${current.quote.quoteVersion}` : "Quotation"}</h2></div>
+      <div><p>Quotation workspace</p><h2>{current
+        ? <RecordTitle reference={current.quote.quoteNumber} name={current.customer?.name || current.quote.snapshot?.customer?.name} />
+        : "Quotation"}</h2>{current && <p>Version {current.quote.quoteVersion}</p>}</div>
       <button type="button" className="button secondary" onClick={() => {
+        if (!confirmDiscardEdits()) return;
         window.history.pushState(null, "", "/quotations");
         window.scrollTo(0, 0);
       }}><ArrowLeft /> Back to quotations</button>
@@ -471,11 +475,12 @@ export function PackageTemplates({ actor }: { actor: { role: string } }) {
 }
 
 function QuoteDetail({ s, q, customer, enquiry, booking, busy, run }: any) {
+  const paused = q.revisionPaused === true;
   const editable =
-    s.actor.role !== "operations" &&
+    !paused && s.actor.role !== "operations" &&
     ["Requested", "Needs information", "Draft"].includes(q.status);
-  const canShare = s.actor.role === "owner" || q.assigneeId === s.actor.id;
-  const canPrepareRevision = ["owner","sales"].includes(s.actor.role);
+  const canShare = !paused && (s.actor.role === "owner" || q.assigneeId === s.actor.id);
+  const canPrepareRevision = !paused && ["owner","sales"].includes(s.actor.role);
   const [content, setContent] = useState<any>({
     ...defaultContent(),
     ...q.content,
@@ -496,6 +501,7 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run }: any) {
   };
   const [template, setTemplate] = useState("");
   const dirty = JSON.stringify(content) !== JSON.stringify({ ...defaultContent(), ...q.content });
+  useUnsavedEdits(editable && dirty);
   const save = () => run(
     () => api("quote-save", content, { id: q._id, version: q.version }),
     undefined,
@@ -519,11 +525,15 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run }: any) {
       {q.revisionReason && <div className="info-note"><div><b>What changed</b><p>{q.revisionReason}</p>
         {!!q.changedSections?.length && <p>{q.changedSections.join(" · ")}</p>}
         {q.createdFromId && <Link href={`/quotations/${encodeURIComponent(q.createdFromId)}`}>View previous version</Link>}</div></div>}
+      {paused && <div className="warning-box" role="status">
+        <b>Quotation revision paused</b>
+        <p>Restore the booking before editing or sharing this revision.</p>
+      </div>}
       <div className="quote-detail-head">
         <div>
           <Status value={q.status} /> <Status value={q.pdfStatus} />
           <p>
-            {customer?.name} · {content.destinations || enquiry?.destination}
+            {content.destinations || enquiry?.destination}
           </p>
         </div>
         <div className="quote-tabs">
@@ -563,21 +573,21 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run }: any) {
           {canShare && (booking.invoice || booking.requiresBookingChange) && <Link className="button secondary" href={`/settlements/${encodeURIComponent(booking._id)}`}>Booking changes</Link>}
         </div> :
           canShare && !q.amendmentRequested && <button className="button primary" disabled={busy} onClick={() => action("booking-create", { quoteId: q._id })}>Create booking <ArrowRight /></button>}
-        {q.amendmentRequested && s.actor.role === "owner" && <button className="button secondary" disabled={busy} onClick={() => {
+        {!paused && q.amendmentRequested && s.actor.role === "owner" && <button className="button secondary" disabled={busy} onClick={() => {
           if (window.confirm("Withdraw later versions and keep this accepted package?")) action("quote-keep-accepted", {quoteId:q._id, version:q.version});
         }}>Keep agreed package</button>}
       </section>}
       {(q.status === "Changes requested" || q.customerDecision === "Changes requested") && <div className="info-note">
         <div><b>Customer requested changes</b><p>{q.decisionReason}</p>{q.decisionReference && <p>Reference · {q.decisionReference}</p>}</div>
       </div>}
-      {q.status === "Draft" && q.reviewRequestedAt && <p role="status">{q.reviewSubmittedVersion === q.version ? "Sent to Owner for review. Only the Owner can approve this version." : "Draft changed since the last review request. Save and send it for review again."}</p>}
-      {q.status === "Needs information" && (
+      {!paused && q.status === "Draft" && q.reviewRequestedAt && <p role="status">{q.reviewSubmittedVersion === q.version ? "Sent to Owner for review. Only the Owner can approve this version." : "Draft changed since the last review request. Save and send it for review again."}</p>}
+      {!paused && q.status === "Needs information" && (
         <div className="warning-box">
           <b>Owner needs more information</b>
           <p>{q.missingInformation}</p>
         </div>
       )}
-      {(readyToShare || q.status === "Rejected" || q.status === "Changes requested" ||
+      {!paused && (readyToShare || q.status === "Rejected" || q.status === "Changes requested" ||
         q.status === "Expired" || q.pdfStatus === "Failed") && !isPrevious && <section className="quote-next-step" aria-label="Next step">
         <div>
           <b>{["Sent", "On hold"].includes(q.status) ? "Waiting for the customer" : q.status === "Rejected" ? "Customer declined" :
@@ -610,7 +620,7 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run }: any) {
         </div>
       </section>}
       <div className="quote-actions quote-secondary-actions">
-        {s.actor.role === "owner" && ["Requested", "Draft"].includes(q.status) &&
+        {!paused && s.actor.role === "owner" && ["Requested", "Draft"].includes(q.status) &&
           <button type="button" className="button secondary" disabled={busy} onClick={() => openAction("return")}>Ask for more information</button>}
         {canShare && q.status === "Needs information" && <ResubmitButton q={q} busy={busy} run={run} />}
         {canShare && q.pdfStatus === "Ready" && q.status !== "Approved" &&
@@ -622,7 +632,7 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run }: any) {
           ["Approved", "Sent", "On hold", "Accepted"].includes(q.status) &&
           <button type="button" className="button secondary" disabled={busy} onClick={() => openAction("revise")}><Copy /> Create revised quote</button>}
       </div>
-      {["share", "decision", "return", "revise"].includes(panel) && <div id="quotation-action-form" className="quote-reply-panel" tabIndex={-1}>
+      {!paused && ["share", "decision", "return", "revise"].includes(panel) && <div id="quotation-action-form" className="quote-reply-panel" tabIndex={-1}>
         <button type="button" className="button secondary" disabled={busy} onClick={() => setPanel(editable ? "editor" : "preview")}>Cancel</button>
         {panel === "share" && <Share q={q} busy={busy} submit={(data: any) => action("quote-share", data)} />}
         {panel === "decision" && <Decision key={decisionType} q={q} busy={busy} initialDecision={decisionType}
@@ -646,7 +656,7 @@ function QuoteDetail({ s, q, customer, enquiry, booking, busy, run }: any) {
           dirty={dirty}
         />
       )}{" "}
-      {panel === "preview" && (
+      {(panel === "preview" || paused) && (
         <QuotePreview
           q={q}
           proofUrl={editable && !dirty ? `/api/documents/quote/${encodeURIComponent(q._id)}?preview=1` : undefined}

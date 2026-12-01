@@ -12,8 +12,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   try {
     const user = await actor(request.headers);
     const { id } = await params;
-    const proof = new URL(request.url).searchParams.get("preview") === "1";
-    const quote = await quoteAccess(user, id, undefined, proof);
+    const search = new URL(request.url).searchParams;
+    const proof = search.get("preview") === "1";
+    const bookingId = search.get("booking");
+    const linkedBooking = !proof && bookingId && user.role !== "operations" && await (await collection("bookings")).findOne(
+      { _id: bookingId, org: user.org, quoteId: id, ...(user.role === "sales" ? { salesAssigneeId: user.id } : {}) },
+      { projection: { _id: 1 } },
+    );
+    const quote = linkedBooking
+      ? await (await collection("quotes")).findOne({ _id: id, org: user.org })
+      : await quoteAccess(user, id, undefined, proof);
+    if (!quote) throw new Error("404: Quotation not found.");
     if (proof && ["Requested", "Draft", "Needs information"].includes(quote.status)) {
       const [company, customer] = await Promise.all([
         getActiveInvoiceTemplate(user),
@@ -43,9 +52,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       return Response.json({ error: "Quotation PDF not available." }, { status: 404, headers });
     const document = await (await collection("documents")).findOne({ _id: quote.pdfDocumentId, org: user.org, quoteId: quote._id });
     if (!document) return Response.json({ error: "Quotation PDF not available." }, { status: 404, headers });
-    const bytes = document.layoutVersion === 2 && document.data
+    const snapshot = quote.snapshot;
+    const destination = snapshot.content?.destinations;
+    const oldDemoTitle = quote.demoMatrix && destination && snapshot.content?.title?.endsWith(" · " + destination);
+    const printableSnapshot = oldDemoTitle
+      ? { ...snapshot,
+        customer: snapshot.customer && { ...snapshot.customer, name: snapshot.customer.name?.replace(/^(Test \d+[AB]) · .+$/, "$1") },
+        content: { ...snapshot.content, title: destination + " travel package" } }
+      : snapshot;
+    const bytes = !oldDemoTitle && document.layoutVersion === 2 && document.data
       ? new Uint8Array(document.data.buffer)
-      : await buildQuotePdf(await brandedQuoteSnapshot(quote.snapshot, user.org));
+      : await buildQuotePdf(await brandedQuoteSnapshot(printableSnapshot, user.org));
     const filename = `${quote.quoteNumber}-v${quote.quoteVersion}.pdf`.replace(/[^A-Za-z0-9._-]/g, "-");
     return new Response(Buffer.from(bytes), { headers: { ...headers, "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${filename}"` } });
   } catch (error) {

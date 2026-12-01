@@ -35,9 +35,14 @@ async function ensureIssuedInvoiceIndex() {
 export async function indexes() {
   const d = await db();
   await Promise.all([
+    d.collection("tasks").createIndex({ dueAt: 1, _id: 1 }, { name: "task_reminder_due" }),
+    d.collection("bookings").createIndex({ advanceDueAt: 1, _id: 1 }, { name: "booking_reminder_advance" }),
+    d.collection("bookings").createIndex({ balanceDueAt: 1, _id: 1 }, { name: "booking_reminder_balance" }),
+    d.collection("settlementEntries").createIndex({ dueAt: 1, _id: 1 }, { name: "settlement_reminder_due" }),
     d.collection("settlementEntries").createIndex({ org: 1, bookingId: 1, status: 1, createdAt: -1 }),
     d.collection("settlementEntries").createIndex({ org: 1, referenceKey: 1 }, { unique: true, partialFilterExpression: { status: { $in: ["Pending review", "Posted"] } } }),
     d.collection("settlementEntries").createIndex({ status: 1, kind: 1, dueAt: 1 }),
+    d.collection("serviceVouchers").createIndex({ org: 1, bookingId: 1, revision: -1 }, { unique: true }),
     d.collection("bookingChanges").createIndex({ org: 1, bookingId: 1, status: 1 }),
     d.collection("staff").createIndex({ org: 1, email: 1 }, { unique: true }),
     d
@@ -116,6 +121,7 @@ export async function indexes() {
     d.collection("bookings").createIndex({ org: 1, status: 1, serviceStart: 1, updatedAt: -1 }),
     d.collection("bookings").createIndex({ org: 1, customerId: 1, updatedAt: -1 }),
     d.collection("bookings").createIndex({ org: 1, enquiryId: 1, createdAt: -1, _id: -1 }),
+    d.collection("bookings").createIndex({ org: 1, quoteGroupId: 1 }),
     d
       .collection("payments")
       .createIndex({ org: 1, bookingId: 1, createdAt: -1 }),

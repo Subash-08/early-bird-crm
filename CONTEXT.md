@@ -146,3 +146,33 @@ The editable quotation workspace removes known calculated snapshot fields from o
 Trip cards distinguish the booking travel window from the agreed itinerary length. The date-change link opens the existing review flow, with the current dates prefilled for eligible submitters. Change history and printable adjustments show the previous and proposed or accepted dates. Customer acceptance updates the booking and linked enquiry travel dates transactionally. The accepted quotation snapshot remains historical.
 
 The Owner can update confirmed travel dates directly from Booking or Trip coordination with a reason and customer confirmation reference. The date-only update applies immediately, records previous and new dates in Booking changes, syncs the linked enquiry and notifies the assigned team. Assigned Sales must still request changes to confirmed dates. A pending change or package revision must be resolved first.
+
+## Travel service voucher
+
+Booking → Trip holds the customer service voucher with a shortcut from Trip coordination. Owner and assigned Sales can edit the draft, preview its PDF, and issue after confirming services. Partial payment stays in Payments. Issued voucher versions use immutable snapshots and the reference-derived A4 renderer. Changes use a new revision of the same voucher number. Cancelled or completed bookings keep issued history available.
+
+Booking changes displays recent issued service voucher versions, plus a review prompt if the booking changed after issue. Refunds distinguishes asking for approval from recording an actual refund payment and explains zero-credit, tracking-off, closed and single-Owner states. The existing refund approval policy remains in effect.
+
+Booking changes uses an underline for section navigation and separate styles for actions. Refund approvals display due dates and outstanding instalments. Voucher drafts explain that their default passenger counts come from active booking travellers and can differ from the accepted package.
+
+Voucher drafts suggest the accepted adult count when a booking roster is empty or contains just its lead adult. After a traveller cancellation the suggestion uses the active roster. Existing drafts can adopt the suggested counts explicitly. The Trip tab labels the manual coordinator assignment as a handoff and explains its separate role from voucher preparation.
+
+Booking Documents groups the accepted quotation, original issued invoice and latest issued voucher. It labels old vouchers during a booking change or cancellation and offers a Trip link for revision. Booking detail derives verified receipts from the visible payment history and labels reversed entries and original receipts as historical.
+
+## Booking cancellation and document access
+
+Booking Documents uses the exact quotation linked to the authorised booking and checks the approved PDF record. Matrix quotation titles use the destination, and new fixtures start with two travellers. Booking Overview and Payments offer direct links to cancellation and refunds. Full cancellation stops travel when the customer confirms, blocks unverified receipts first, and stays pending until verified customer credit and approved refunds are settled. Finalisation is recorded with the refund transaction. Existing issued documents remain historical.
+
+## Direct Owner cancellation, refunds and restoration
+
+Owner can record a customer-confirmed cancellation, approve a refund or post an actual payout directly. These audited actions are separate from Sales submissions and retain the normal review policy for other transactions. Undo restores the previous booking price and traveller flags from cancellations that captured them. It retains actual payouts, withdraws any unused approved refund, recalculates the advance from net receipts, and asks the team to reconfirm trip arrangements and review the voucher. Existing records without restoration details and financially closed bookings cannot be restored directly.
+
+Owner cancellation previews and confirms the refund from verified receipts less recorded payouts and the agreed fee. The cancellation transaction reserves any unapproved portion of that amount, and the screen opens Refunds. Existing cancellation credit can be set up from Refunds without cancelling again. Only actual posted payouts finalize paid cancellations.
+
+## Mobile interface review
+
+The cancellation refund preview wraps at narrow widths and its confirmation controls respect the mobile navigation. More uses a native dialog and restores focus. The workspace search is shown on searchable lists. The enquiry customer picker supports keyboard selection and retry. The invoice charges preview explains horizontal scrolling. Business rules and demo fixtures are pending separate approval.
+
+## Workflow and performance follow-up
+
+See docs/workflow-optimization-update.md for the approved cancellation, quotation, reminder, demo and mobile workflow changes. Booking lists skip unused financial history, and record lists show role-scoped customer names alongside references.

@@ -3,6 +3,7 @@
 import { ArrowRight, Bell, CalendarDays, CheckSquare, ClipboardCheck, Clock3, FileSpreadsheet, Inbox, Route, type LucideIcon } from "lucide-react";
 import type { Actor } from "@/lib/domain";
 import type { View } from "@/lib/workspace-access";
+import type { AlertTab } from "@/lib/alert-destination";
 import { shortIndiaTime } from "@/lib/workspace-time";
 import type { workspaceOverview } from "@/server/overview";
 
@@ -13,7 +14,7 @@ export function Dashboard({ overview, actor, staff, go, openAlert }: {
   overview: OverviewData;
   actor: Pick<Actor, "name" | "role">;
   staff: { _id: string; name?: string }[];
-  go: (view: View, recordId?: string) => void;
+  go: (view: View, recordId?: string, tab?: AlertTab) => void;
   openAlert: (id: string, recordId: string) => Promise<void>;
 }) {
   const isOwner = actor.role === "owner";
@@ -58,18 +59,25 @@ export function Dashboard({ overview, actor, staff, go, openAlert }: {
           }))} viewAll={() => go("enquiries")} />
         <Queue title="Open quotations" summary="Recently updated" icon={FileSpreadsheet} empty="No open quotations."
           items={overview.crm.quotes.map(row => ({
-            id: row.id, title: [row.number, row.title].filter(Boolean).join(" · ") || "Quotation",
-            detail: row.status === "Accepted" ? "Accepted · Awaiting booking" : row.pdfStatus === "Failed" ? `${row.status} · PDF needs attention` : row.status,
+            id: row.id, title: [row.number, row.customer || row.title].filter(Boolean).join(" · ") || "Quotation",
+            detail: [row.customer ? row.title : "", row.status === "Accepted" ? "Accepted · Awaiting booking" : row.pdfStatus === "Failed" ? `${row.status} · PDF needs attention` : row.status].filter(Boolean).join(" · "),
             action: () => go("quotations", row.id),
           }))} viewAll={() => go("quotations")} />
       </>}
       <Queue title={bookingTitle} summary={operations ? "Trips assigned to you" : "Recently updated bookings that are still open"} icon={operations ? Route : ClipboardCheck}
         empty={operations ? "No active trips assigned to you." : "No active bookings."}
         items={overview.bookings.map(row => ({
-          id: row.id, title: [row.number, row.destination].filter(Boolean).join(" · ") || bookingTitle,
-          detail: [row.status, tripDates(row.startDate, row.endDate)].filter(Boolean).join(" · "),
+          id: row.id, title: [row.number, row.customer || row.destination].filter(Boolean).join(" · ") || bookingTitle,
+          detail: [row.customer ? row.destination : "", row.status, tripDates(row.startDate, row.endDate)].filter(Boolean).join(" · "),
           action: () => go(bookingView, row.id),
         }))} viewAll={() => go(bookingView)} />
+      {overview.refundQueue && overview.refundQueue.count > 0 &&
+        <Queue title="Refunds to finish" summary={overview.refundQueue.count + " cancellations awaiting a refund"} icon={ClipboardCheck}
+          empty="No refunds to finish." items={overview.refundQueue.rows.map(row => ({
+            id: row.id, title: [row.number, row.customer || row.destination].filter(Boolean).join(" · "),
+            detail: row.customer ? row.destination : "",
+            action: () => go("settlements", row.id, "refunds"),
+          }))} viewAll={() => go("settlements")} />}
       <Queue title="Unread alerts" summary="Your latest in-app updates" icon={Bell} empty="You’re up to date."
         items={overview.alerts.map(row => ({
           id: row.id, title: row.title, detail: shortIndiaTime(row.createdAt),

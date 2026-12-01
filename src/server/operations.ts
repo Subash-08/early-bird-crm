@@ -115,7 +115,7 @@ export async function copyPackageServices(a: Actor, input: unknown) {
   const { bookingId } = z.object({ bookingId: z.string().min(1) }).strict().parse(input);
   return transact(async (session) => {
     const booking = await bookingAccess(a, bookingId, session);
-    if (!booking.operationsReleased || ["Cancelled", "Trip completed"].includes(booking.status))
+    if (!booking.operationsReleased || ["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status))
       throw new Error("Open a booking ready for coordination before copying services.");
     const content = booking.agreementSnapshot?.content;
     const selectedOption = booking.agreementSnapshot?.selectedOptionId;
@@ -170,7 +170,7 @@ export async function initializeOperations(a: Actor, input: unknown) {
     .parse(input);
   return transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
-    if (["Cancelled", "Trip completed"].includes(booking.status)) throw new Error("This trip is closed. Setup is no longer needed.");
+    if (["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status)) throw new Error("This trip is closed. Setup is no longer needed.");
     if (!booking.operationsReleased)
       throw new Error("Release this booking to Operations first.");
     const existing = await (
@@ -343,7 +343,7 @@ export async function saveArrangement(a: Actor, input: unknown) {
   return transact(async (s) => {
     const booking = await bookingAccess(a, data.bookingId, s);
     if (booking.paymentTracking === false && data.costMinor) throw new Error("Supplier costs are not tracked for this booking.");
-    if (booking.status === "Cancelled") throw new Error("Do not add or change services on a cancelled booking.");
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status)) throw new Error("Do not add or change services on a cancelled booking.");
     if (!booking.operationsReleased)
       throw new Error("Release the booking before arranging services.");
     if (data.supplierId) {
@@ -458,7 +458,7 @@ export async function saveTripSegment(a: Actor, input: unknown) {
   const data = tripSegmentSchema.parse(p.data);
   return transact(async (s) => {
     const booking = await bookingAccess(a, data.bookingId, s);
-    if (booking.status === "Cancelled") throw new Error("Do not assign travel on a cancelled booking.");
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status)) throw new Error("Do not assign travel on a cancelled booking.");
     if (!booking.operationsReleased)
       throw new Error("Release the booking before assigning trips.");
     if (booking.operationsCoordinationMode === "direct" && (data.driverId || data.vehicleId))
@@ -596,7 +596,9 @@ export async function updateTripProgress(a: Actor, input: unknown) {
       { session: s },
     );
     if (!segment) throw new Error("404: Trip segment not found.");
-    await bookingAccess(a, segment.bookingId, s);
+    const booking = await bookingAccess(a, segment.bookingId, s);
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status))
+      throw new Error("Travel has stopped for this booking.");
     if (a.role === "operations" && segment.driverId !== a.id)
       throw new Error("403: This trip is assigned to another driver.");
     const capabilities = new Set(a.capabilities || []);
@@ -653,7 +655,6 @@ export async function updateTripProgress(a: Actor, input: unknown) {
       },
       { session: s },
     );
-    const booking = await bookingAccess(a, segment.bookingId, s);
     if (p.status === "Unable to complete")
       await notifyCoordinators(
         a,
@@ -1270,7 +1271,7 @@ export async function generateOperationsDocument(a: Actor, input: unknown) {
     .parse(input);
   const prepared = await transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
-    if (booking.status === "Cancelled") throw new Error("This booking is cancelled. Use the adjustment document instead of a travel document.");
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status)) throw new Error("This booking is cancelled. Use the adjustment document instead of a travel document.");
     if (a.role === "operations" && p.kind !== "Driver trip sheet")
       throw new Error(
         "403: Operations can download only their driver trip sheet.",
@@ -1471,7 +1472,7 @@ export async function completeTrip(a: Actor, input: unknown) {
     .parse(input);
   return transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
-    if (booking.status === "Cancelled") throw new Error("This booking was cancelled and cannot be completed as a trip.");
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status)) throw new Error("This booking was cancelled and cannot be completed as a trip.");
     if (p.manual && (a.role !== "owner" || p.note.length < 3))
       throw new Error("403: Owner confirmation and a completion note are required.");
     if (!p.manual && !booking.operationsReleased) throw new Error("Start coordination before completing this trip.");

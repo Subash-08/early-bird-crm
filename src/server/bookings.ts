@@ -19,6 +19,7 @@ import { audit, notify, owner, transact } from "./crm";
 import { buildFinancialPdf, invoicePrintSnapshot } from "./financial-pdf";
 import { bookingCreationActions } from "@/lib/booking-next-action";
 import { getActiveInvoiceTemplate, nextInvoiceNumber } from "./invoices";
+import { processDueReminders } from "./reminder-batches";
 
 const now = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
@@ -292,7 +293,7 @@ export async function saveConfirmedBookingDates(a: Actor, input: unknown) {
   }).strict().refine(value => value.endDate >= value.startDate, "Return date must be on or after departure.").parse(input);
   return transact(async session => {
     const booking = await bookingAccess(a, p.bookingId, session);
-    if (["Cancelled", "Trip completed"].includes(booking.status)) throw new Error("This trip is closed.");
+    if (["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status)) throw new Error("This trip is closed.");
     if (booking.financialClosed) throw new Error("This booking is financially closed.");
     const updating = Boolean(booking.serviceStart || booking.serviceEnd);
     if (updating) {
@@ -350,6 +351,7 @@ export async function saveBookingDetails(a: Actor, input: unknown) {
   const details = bookingDetailsSchema.parse(raw.details);
   return transact(async (s) => {
     const booking = await bookingAccess(a, raw.bookingId, s);
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status)) throw new Error("Traveller and billing details are locked during cancellation.");
     const previous = new Map<string, Row>((booking.travellers || []).map((traveller: Row) => [traveller.id, traveller]));
     if (details.travellers.some((traveller) => previous.get(traveller.id)?.cancelled))
       throw new Error("A cancelled traveller cannot be added back from this form.");
@@ -484,7 +486,7 @@ export async function issueInvoice(a: Actor, input: unknown) {
     .parse(input);
   const prepared = await transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
-    if (booking.status === "Cancelled") throw new Error("Open Booking changes to resolve a cancellation fee. A cancelled booking cannot issue a trip invoice.");
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status)) throw new Error("Open Booking changes to resolve a cancellation fee. A cancelled booking cannot issue a trip invoice.");
     if (booking.packageChangePending) throw new Error("Finish the package change or keep the agreed package before issuing the invoice.");
     if (await (await collection("bookingChanges")).findOne({
       org: a.org, bookingId: booking._id, status: { $in: ["Pending review", "Awaiting customer"] },
@@ -601,7 +603,7 @@ export async function enableCustomerPayments(a: Actor, input: unknown) {
   return transact(async session => {
     const booking = await bookingAccess(a,p.bookingId,session);
     if (booking.paymentTracking !== false) return booking._id;
-    if (booking.financialClosed || booking.status === "Cancelled") throw new Error("This booking is closed or cancelled.");
+    if (booking.financialClosed || ["Cancelled", "Cancellation pending refund"].includes(booking.status)) throw new Error("This booking is closed or cancelled.");
     const previous = await (await collection("payments")).findOne({org:a.org,bookingId:booking._id},{session,projection:{_id:1}});
     if (previous || booking.verifiedPaidMinor || booking.refundedMinor) throw new Error("Review existing payment history before changing tracking.");
     const changed = await (await collection("bookings")).updateOne({_id:booking._id, org:a.org,version:p.version}, {
@@ -630,6 +632,7 @@ export async function submitPayment(a: Actor, input: unknown) {
       }
     }
     if (booking.paymentTracking === false) throw new Error("Payments are not tracked for this booking.");
+    if (booking.status === "Cancellation pending refund") throw new Error("This booking is waiting for a refund. Open Refunds to record the payout.");
     if (booking.status === "Cancelled") {
       if (a.role !== "owner") throw new Error("403: Only the Owner can record a remaining cancellation fee.");
       const pending = await (await collection("payments")).find({
@@ -847,7 +850,7 @@ export async function decidePayment(a: Actor, input: unknown) {
       item._id === payment._id ? { ...item, status: p.decision } : item,
     );
     const totals = paymentTotals(adjusted, booking.totalMinor + Number(booking.refundedMinor || 0));
-    const advanceMet = totals.verifiedPaidMinor >= booking.requiredAdvanceMinor;
+    const advanceMet = totals.verifiedPaidMinor - Number(booking.refundedMinor || 0) >= booking.requiredAdvanceMinor;
     let receiptDocumentId = "";
     if (p.decision === "Verified") {
       const receiptNumber = await nextNumber("RCT", a, s);
@@ -942,7 +945,7 @@ export async function decidePayment(a: Actor, input: unknown) {
                 : totals.verifiedPaidMinor
                   ? "Partially paid"
                   : "Unpaid",
-          status: booking.operationsReleased || ["Cancelled", "Trip completed"].includes(booking.status)
+          status: booking.operationsReleased || ["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status)
             ? booking.status
             : advanceMet
               ? "Ready for operations release"
@@ -953,7 +956,7 @@ export async function decidePayment(a: Actor, input: unknown) {
       },
       { session: s },
     );
-    if (advanceMet && !booking.operationsReleased && !["Cancelled", "Trip completed"].includes(booking.status)) {
+    if (advanceMet && !booking.operationsReleased && !["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status)) {
       const owners = await (
         await collection("staff")
       )
@@ -1030,14 +1033,14 @@ export async function releaseOperations(a: Actor, input: unknown) {
     const booking = await bookingAccess(a, p.bookingId, s);
     if (booking.status === "Trip completed") throw new Error("This trip is already completed.");
     if (booking.operationsReleased) return booking._id;
-    if (booking.status === "Cancelled") throw new Error("A cancelled booking cannot be released to Operations.");
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status)) throw new Error("A cancelled booking cannot be released to Operations.");
     if (booking.paymentTracking !== false) {
       const invoice = await (await collection("invoices")).findOne(
         { bookingId: booking._id, org: a.org, status: "Issued" },
         { session: s },
       );
       if (!invoice) throw new Error("Issue the customer invoice before releasing operations.");
-      const advanceMet = booking.verifiedPaidMinor >= booking.requiredAdvanceMinor;
+      const advanceMet = booking.verifiedPaidMinor - Number(booking.refundedMinor || 0) >= booking.requiredAdvanceMinor;
       if ((!advanceMet || (!booking.pricedPackage && !booking.optionalAdvance && booking.requiredAdvanceMinor === 0)) && !p.overrideReason)
         throw new Error("Add the Owner's release reason when advance is insufficient or zero.");
     }
@@ -1171,7 +1174,7 @@ export async function voidInvoice(a: Actor, input: unknown) {
     if (invoice.status !== "Issued")
       throw new Error("Only an issued invoice can be voided.");
     const booking = await bookingAccess(a, invoice.bookingId, s);
-    if (booking.status === "Cancelled") throw new Error("Open Booking changes to adjust an invoice for a cancelled booking.");
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status)) throw new Error("Open Booking changes to adjust an invoice for a cancelled booking.");
     const verified = await (
       await collection("payments")
     ).countDocuments(
@@ -1267,7 +1270,7 @@ export async function amendAdvance(a: Actor, input: unknown) {
     .parse(input);
   return transact(async (s) => {
     const booking = await bookingAccess(a, p.bookingId, s);
-    if (booking.status === "Cancelled") throw new Error("A cancelled booking cannot change its advance.");
+    if (["Cancelled", "Cancellation pending refund"].includes(booking.status)) throw new Error("A cancelled booking cannot change its advance.");
     if (booking.paymentTracking === false) throw new Error("Payments are not tracked for this booking.");
     const amendment = {
       id: id(),
@@ -1277,7 +1280,7 @@ export async function amendAdvance(a: Actor, input: unknown) {
       changedById: a.id,
       changedAt: now(),
     };
-    const advanceMet = booking.verifiedPaidMinor >= p.amountMinor;
+    const advanceMet = booking.verifiedPaidMinor - Number(booking.refundedMinor || 0) >= p.amountMinor;
     const result = await (
       await collection("bookings")
     ).updateOne(
@@ -1290,7 +1293,7 @@ export async function amendAdvance(a: Actor, input: unknown) {
             : booking.verifiedPaidMinor
               ? "Partially paid"
               : "Unpaid",
-          status: booking.operationsReleased || ["Cancelled", "Trip completed"].includes(booking.status)
+          status: booking.operationsReleased || ["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status)
             ? booking.status
             : advanceMet
               ? "Ready for operations release"
@@ -1380,9 +1383,14 @@ export async function reversePayment(a: Actor, input: unknown) {
       booking.totalMinor + Number(booking.refundedMinor || 0),
     );
     const settled = effectiveEntries(await (await collection("settlementEntries")).find({ org: a.org, bookingId: booking._id }, { session: s }).toArray());
-    const refundCommitted = settled.filter(e => e.kind === "Refund approved").reduce((n, e) => n + e.amountMinor, 0);
-    if (refundCommitted > Math.max(0, totals.verifiedPaidMinor - booking.totalMinor)) throw new Error("Resolve approved refunds before reversing the customer payment.");
-    const advanceMet = totals.verifiedPaidMinor >= booking.requiredAdvanceMinor;
+    const refundCommitted = settled.reduce((sum, entry) => {
+      if (entry.kind === "Refund approved") return sum + entry.baseMinor;
+      if (entry.kind === "Refund released") return sum - entry.baseMinor;
+      return sum;
+    }, 0);
+    if (refundCommitted > totals.verifiedPaidMinor || refundCommitted - Number(booking.refundedMinor || 0) > totals.unappliedCreditMinor) throw new Error("Resolve approved refunds before reversing the customer payment.");
+    const cancellationResolved = booking.status === "Cancellation pending refund" && totals.unappliedCreditMinor === 0;
+    const advanceMet = totals.verifiedPaidMinor - Number(booking.refundedMinor || 0) >= booking.requiredAdvanceMinor;
     await (
       await collection("bookings")
     ).updateOne(
@@ -1395,8 +1403,9 @@ export async function reversePayment(a: Actor, input: unknown) {
             : totals.verifiedPaidMinor
               ? "Partially paid"
               : "Unpaid",
-          financialException: booking.operationsReleased,
-          status: booking.operationsReleased || ["Cancelled", "Trip completed"].includes(booking.status)
+          financialException: booking.operationsReleased && !["Cancelled", "Cancellation pending refund"].includes(booking.status),
+          ...(cancellationResolved ? { cancelledAt: now() } : {}),
+          status: cancellationResolved ? "Cancelled" : booking.operationsReleased || ["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status)
             ? booking.status
             : advanceMet
               ? "Ready for operations release"
@@ -1407,7 +1416,7 @@ export async function reversePayment(a: Actor, input: unknown) {
       },
       { session: s },
     );
-    if (booking.operationsReleased) {
+    if (booking.operationsReleased && !["Cancelled", "Cancellation pending refund"].includes(booking.status)) {
       await upsertTask(
         a,
         `booking:payment-exception:${booking._id}:${payment._id}`,
@@ -1475,53 +1484,47 @@ export async function phase3Snapshot(a: Actor) {
 }
 
 export async function bookingReminders() {
-  const due = await (
-    await collection("bookings")
-  )
-    .find({
-      financialClosed: { $ne: true },
-      status: { $ne: "Cancelled" },
-      outstandingMinor: { $gt: 0 },
-      $or: [
-        { advanceDueAt: { $ne: "", $lte: now() } },
-        { balanceDueAt: { $ne: "", $lte: now() } },
-      ],
-    })
-    .limit(500)
-    .toArray();
+  const cutoff = now();
+  const eligible = {
+    financialClosed: { $ne: true },
+    status: { $nin: ["Cancelled", "Cancellation pending refund"] },
+    outstandingMinor: { $gt: 0 },
+  };
+  const pastDue = { $gt: "", $lte: cutoff };
+  const fields = ["advanceDueAt", "balanceDueAt"] as const;
+  const results = await Promise.allSettled(fields.map(field =>
+    processDueReminders("bookings", field, cutoff, eligible, candidate =>
+      transact(async session => {
+        const booking = await (await collection("bookings")).findOne({
+          ...eligible, _id: candidate._id, org: candidate.org, [field]: pastDue,
+        }, { session, projection: { org: 1, bookingNumber: 1, advanceDueAt: 1, balanceDueAt: 1,
+          verifiedPaidMinor: 1, refundedMinor: 1, requiredAdvanceMinor: 1, salesAssigneeId: 1, ownerId: 1 } });
+        if (!booking) return false;
+        const advanceDue = booking.advanceDueAt && booking.advanceDueAt <= cutoff;
+        if (field === "balanceDueAt" && advanceDue) return false;
+        const assignee = booking.salesAssigneeId || booking.ownerId;
+        if (!assignee) return false;
+        const system: Actor = { id: "system", authId: "system", org: booking.org, name: "System", role: "owner" };
+        const advanceOutstanding = Number(booking.verifiedPaidMinor || 0) - Number(booking.refundedMinor || 0) < Number(booking.requiredAdvanceMinor || 0);
+        const title = (advanceOutstanding ? "Advance overdue for " : "Balance due for ") + booking.bookingNumber;
+        const key = "booking:money-due:" + booking._id;
+        const dueAt = advanceOutstanding && advanceDue ? booking.advanceDueAt
+          : booking.balanceDueAt && booking.balanceDueAt <= cutoff ? booking.balanceDueAt : booking.advanceDueAt;
+        const tasks = await collection("tasks");
+        const existing = await tasks.findOne({ _id: key, org: booking.org }, {
+          session, projection: { assigneeId: 1, title: 1, dueAt: 1 },
+        });
+        if (!existing || existing.assigneeId !== assignee || existing.title !== title || existing.dueAt !== dueAt)
+          await upsertTask(system, key, title, assignee, dueAt, booking._id, session);
+        await notify(system, assignee, key, title, booking._id, session);
+        return true;
+      }),
+    ),
+  ));
   let count = 0;
-  for (const booking of due) {
-    const system: Actor = {
-      id: "system",
-      authId: "system",
-      org: booking.org,
-      name: "System",
-      role: "owner",
-    };
-    await transact(async (s) => {
-      const title =
-        booking.verifiedPaidMinor < booking.requiredAdvanceMinor
-          ? `Advance overdue for ${booking.bookingNumber}`
-          : `Balance due for ${booking.bookingNumber}`;
-      await upsertTask(
-        system,
-        `booking:money-due:${booking._id}`,
-        title,
-        booking.salesAssigneeId,
-        now(),
-        booking._id,
-        s,
-      );
-      await notify(
-        system,
-        booking.salesAssigneeId,
-        `booking:money-due:${booking._id}`,
-        title,
-        booking._id,
-        s,
-      );
-      count++;
-    });
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+    count += result.value;
   }
   return count;
 }

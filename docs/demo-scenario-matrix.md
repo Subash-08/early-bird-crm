@@ -2,7 +2,7 @@
 
 # Updated demo test guide
 
-The reset installs 44 scenarios, with A and B examples for each: 88 fictional customers and 66 bookings. A uses Kerala package data; B uses Bali package data. Existing user accounts, passwords, agency settings and unrelated records are preserved. Demo invoices and receipts save their document data and generate a PDF on download, avoiding duplicate PDF files in MongoDB. Existing real issued documents remain unchanged. No customer messages are sent. These are examples for testing, not real supplier confirmations.
+The reset installs 45 scenarios, with A and B examples for each: 90 fictional customers and 68 bookings. A uses Kerala package data; B uses Bali package data. Existing user accounts, passwords, agency settings and unrelated records are preserved. Demo invoices and receipts save their document data and generate a PDF on download, avoiding duplicate PDF files in MongoDB. Existing real issued documents remain unchanged. No customer messages are sent. These are examples for testing, not real supplier confirmations.
 
 ## What the pages mean
 
@@ -58,7 +58,7 @@ For each row, test both A and B. Booking numbers are present from case 12 onward
 | 20. Refund paid<br>EB-Q-TEST-20A / 20B; EB-BK-TEST-20A / 20B | Booking changes / Refunds | Review the completed refund and try paying it again. | No remaining refund is payable; original receipt and refund history remain. |
 | 21. Cancelled no payment<br>EB-Q-TEST-21A / 21B; EB-BK-TEST-21A / 21B | Bookings | Inspect the cancelled trip and try starting coordination. | Cancellation remains final; no payment or trip work is fabricated. |
 | 22. Cancelled fee due<br>EB-Q-TEST-22A / 22B; EB-BK-TEST-22A / 22B | Payments | Inspect cancellation fee due; record and verify only that fee. | Balance reflects the retained charge, not the old package price. |
-| 23. Cancelled refund due<br>EB-Q-TEST-23A / 23B; EB-BK-TEST-23A / 23B | Booking changes / Refunds | Review cancellation and pay its approved refund. | Trip stays cancelled while customer refund balance changes. |
+| 23. Cancellation pending refund<br>EB-BK-TEST-23A / 23B | Booking changes / Refunds | Review the unpaid approval in A or the partial payout in B. Record the last payout, or use Undo cancellation. | Final payout marks the trip Cancelled. Undo restores travellers and keeps paid money in history. The old voucher remains historical. |
 | 24. Completed without setup<br>EB-Q-TEST-24A / 24B; EB-BK-TEST-24A / 24B | Bookings | Inspect completed trip without service setup. | Owner completion note is visible; unpaid balance is still collectible. |
 | 25. Completed with records<br>EB-Q-TEST-25A / 25B; EB-BK-TEST-25A / 25B | Bookings | Inspect completed trip with service records and receipts. | Completion preserves confirmed services and financial history. |
 | 26. Coordination no services<br>EB-Q-TEST-26A / 26B; EB-BK-TEST-26A / 26B | Trip coordination | Open trip with no services. Use Owner completion with a reason if appropriate. | No optional services recorded is clear; optional setup does not prevent manual completion. |
@@ -80,6 +80,7 @@ For each row, test both A and B. Booking numbers are present from case 12 onward
 | 42. Invoice correction draft<br>EB-Q-TEST-42A / 42B; EB-BK-TEST-42A / 42B | Bookings / Invoice | Open the correction draft, preview, cancel edits, then save an intentional correction. | Previous void invoice remains historical; draft has its own version and only valid totals issue. |
 | 43. Partial cancellation<br>EB-Q-TEST-43A / 43B; EB-BK-TEST-43A / 43B | Bookings / People | Review the remaining traveller and applied partial cancellation. | One guest is cancelled; remaining guest and adjusted total stay active. |
 | 44. Revised quotation accepted<br>EB-Q-TEST-44A / 44B; EB-BK-TEST-44A / 44B | Quotations | Open versions 1 and 2, then the linked booking. | Version 1 is labelled Older version; version 2 is Accepted and the booking references version 2. |
+| 45. Cancellation refund paid<br>EB-BK-TEST-45A / 45B | Booking changes / Refunds | Check the completed payout and historical voucher. Undo only after customer confirmation. | The booking is Cancelled with no refund left. Undo reactivates it and the paid refund still affects its balance. |
 
 ## Cross-page and safety checks
 

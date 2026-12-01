@@ -18,7 +18,7 @@ export async function POST(req: Request) {
   )
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   try {
-    const [tasks, pdfs, expired, bookingMoney, operations, settlements] = await Promise.all([
+    const results = await Promise.allSettled([
       reminders(),
       processQuotePdfJobs(),
       expireQuotes(),
@@ -26,6 +26,10 @@ export async function POST(req: Request) {
       operationsReminders(),
       settlementReminders(),
     ]);
+    const [tasks, pdfs, expired, bookingMoney, operations, settlements] = results.map(result => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
     return Response.json({
       processed: { tasks, pdfs, expired, bookingMoney, operations, settlements },
     });

@@ -10,7 +10,7 @@ async function tick() {
   if (running) return;
   running = true;
   try {
-    const [tasks, pdfs, expired, bookingMoney, operations, settlements] = await Promise.all([
+    const results = await Promise.allSettled([
       reminders(),
       processQuotePdfJobs(),
       expireQuotes(),
@@ -18,6 +18,10 @@ async function tick() {
       operationsReminders(),
       settlementReminders(),
     ]);
+    const [tasks, pdfs, expired, bookingMoney, operations, settlements] = results.map(result => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
     console.log(new Date().toISOString(), {
       tasks,
       pdfs,

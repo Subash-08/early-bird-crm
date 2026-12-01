@@ -21,7 +21,38 @@ it("replaces demo-linked data, preserves unrelated records and scopes the paymen
  expect(await(await database.collection("bookings")).countDocuments({org:"matrix",demoMatrix:true,status:{$exists:false}})).toBe(0);
  expect(await(await database.collection("bookings")).findOne({_id:"old-derived-booking"})).toBeNull();
  expect(await(await database.collection("customers")).findOne({_id:"real-customer"})).not.toBeNull();
+ const vouchers=await database.collection("serviceVouchers");
+ const voucherDrafts=await database.collection("serviceVoucherDrafts");
+ const voucherNumbers=await database.collection("serviceVoucherNumbers");
+ const demoBooking="demo:matrix:matrix:23:A:booking";
+ await vouchers.insertMany([
+  {_id:"demo-old-voucher",org:"matrix",version:1,bookingId:demoBooking,revision:2},
+  {_id:"real-voucher",org:"matrix",version:1,bookingId:"real-booking",revision:1},
+ ]);
+ await voucherDrafts.insertOne({_id:"demo-old-voucher-draft",org:"matrix",version:1,bookingId:demoBooking});
+ await voucherNumbers.insertOne({_id:"matrix:DEMO-OLD",org:"matrix",version:1,bookingId:demoBooking});
  await replaceDemoScenarioMatrix("matrix",sales,owner);
+ const demoBookings=await database.collection("bookings");
+ const changes=await database.collection("bookingChanges");
+ const case23A=await demoBookings.findOne({_id:demoBooking});
+ const case23B=await demoBookings.findOne({_id:"demo:matrix:matrix:23:B:booking"});
+ const case45=await demoBookings.findOne({_id:"demo:matrix:matrix:45:A:booking"});
+ expect(case23A).toMatchObject({status:"Cancellation pending refund",refundedMinor:0});
+ expect(case23A?.refundPendingMinor).toBeGreaterThan(0);
+ expect(case23B?.status).toBe("Cancellation pending refund");
+ expect(case23B?.refundedMinor).toBeGreaterThan(0);
+ expect(case23B?.refundPendingMinor).toBeGreaterThan(0);
+ expect(case45).toMatchObject({status:"Cancelled",refundPendingMinor:0});
+ expect(case45?.refundedMinor).toBeGreaterThan(0);
+ expect(case23A?.travellers.every((traveller: { cancelled: boolean }) => traveller.cancelled)).toBe(true);
+ expect((await changes.findOne({_id:case23A?.latestChangeId}))?.restoreState.travellers).toEqual([
+  {id:"lead",lead:true,cancelled:false},{id:"guest-2",lead:false,cancelled:false},
+ ]);
+ expect(await vouchers.findOne({_id:"demo-old-voucher"})).toBeNull();
+ expect(await voucherDrafts.findOne({_id:"demo-old-voucher-draft"})).toBeNull();
+ expect(await voucherNumbers.findOne({_id:"matrix:DEMO-OLD"})).toBeNull();
+ expect(await vouchers.findOne({_id:"real-voucher"})).not.toBeNull();
+ expect(await vouchers.countDocuments({bookingId:demoBooking})).toBe(1);
  expect(await(await database.collection("customers")).countDocuments({org:"matrix",demoMatrix:true})).toBe(demoScenarioNames.length*2);
  const {bookingPaymentRegister}=await import("../src/server/booking-payments");
  const actor={id:"owner",authId:"owner",org:"matrix",role:"owner",name:"Owner"} as const;

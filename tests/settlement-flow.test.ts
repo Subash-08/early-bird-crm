@@ -163,18 +163,21 @@ describe("Phase 5 live database workflows", () => {
   });
   it("handles cancellation, partial refunds, independent recovery, and safe closure", async () => {
     const b = await fixture(), bill = await post(b, "Supplier bill", "600"), paid = await post(b, "Supplier payment", "600", { targetId: bill });
+    await (await db.collection("bookings")).updateOne({ _id: b }, { $set: { status: "Pending confirmation" } });
     const change = (await api.submitBookingChange(sales, { bookingId: b, commandId: command(), kind: "Full cancellation", reason: "Customer cancelled", description: "Cancellation with retained service charge", newTotal: "400", effectiveDate: "2026-01-01", serviceUsage: "No travel used. Retain agreed cancellation charge.", supplierImpact: "Supplier keeps 200 and returns 400." }))!;
     await api.decideBookingChange(owner, { id: change, version: 1, decision: "Approved", reason: "Cancellation terms checked" });
     expect((await api.settlementView(owner, b)).booking.totalMinor).toBe(100000);
     await api.confirmBookingChange(sales, { id: change, version: 2, accepted: true, reference: "Customer written agreement", confirmedAt: stamp });
-    expect((await api.settlementView(owner, b)).booking.status).toBe("Cancelled");
+    expect((await api.settlementView(owner, b)).booking.status).toBe("Cancellation pending refund");
     const refund = await post(b, "Refund approved", "600");
     await post(b, "Refund paid", "200", { targetId: refund });
     const recovery = await post(b, "Recovery expected", "400");
     await post(b, "Recovery received", "400", { targetId: recovery });
     let view = await api.settlementView(owner, b); expect(view.totals.refundPendingMinor).toBe(40000);
+    expect(view.booking.status).toBe("Cancellation pending refund");
     await expect(api.closeSettlement(owner, { bookingId: b, version: view.booking.version, reason: "Attempt early closure" })).rejects.toThrow();
     await post(b, "Refund paid", "400", { targetId: refund });
+    expect((await api.settlementView(owner, b)).booking.status).toBe("Cancelled");
     await expect(request(b, "Refund paid", "1", { targetId: refund })).rejects.toThrow("exceeds");
     await expect(request(b, "Reversal", "600", { targetId: paid })).rejects.toThrow("recoveries");
     await (await db.collection("tasks")).updateOne({ _id: `change-services:${change}` }, { $set: { status: "Done" } });
@@ -184,6 +187,96 @@ describe("Phase 5 live database workflows", () => {
     await expect(request(b, "Supplier bill", "1")).rejects.toThrow("closed");
     await api.closeSettlement(owner, { bookingId: b, version: view.booking.version, reopen: true, reason: "Review a correction" });
     expect((await api.settlementView(owner, b)).booking.financialClosed).toBe(false);
+  });
+  it("lets the Owner cancel, record a partial refund and restore travel without removing the payout", async () => {
+    const bookingId = await fixture();
+    const bookings = await db.collection("bookings");
+    await bookings.updateOne({ _id: bookingId }, {
+      $set: { status: "Pending confirmation", requiredAdvanceMinor: 90000 },
+    });
+    let view = await api.settlementView(owner, bookingId);
+    const cancellation = { bookingId, confirmed: true, version: view.booking.version, commandId: command(),
+      fee: "400", refundDueMinor: 60000, reason: "Guest changed plans", reference: "Customer call agreement" };
+    await expect(api.cancelTripAsOwner(sales, cancellation)).rejects.toThrow("403");
+    await expect(api.cancelTripAsOwner(owner, { ...cancellation, refundDueMinor: 50000 })).rejects.toThrow("current refund amount");
+    const cancellationId = await api.cancelTripAsOwner(owner, cancellation);
+    expect(await api.cancelTripAsOwner(owner, cancellation)).toBe(cancellationId);
+    view = await api.settlementView(owner, bookingId);
+    expect(view.booking.status).toBe("Cancellation pending refund");
+    expect(view.totals).toMatchObject({ refundableMinor: 0, refundPendingMinor: 60000, refundPaidMinor: 0 });
+
+    const refund = { bookingId, confirmed: true, commandId: command(), kind: "Refund approved", amount: "600",
+      currency: "INR", reference: command(), reason: "Customer refund confirmed", occurredAt: stamp };
+    await expect(api.recordOwnerRefund(sales, refund)).rejects.toThrow("403");
+    await expect(api.recordOwnerRefund(owner, refund)).rejects.toThrow("exceeds");
+    const targetId = "cancellation-refund:" + cancellationId;
+    const payout = { ...refund, kind: "Refund paid", commandId: command(), reference: command(), amount: "200", targetId };
+    const payoutId = await api.recordOwnerRefund(owner, payout);
+    expect(await api.recordOwnerRefund(owner, payout)).toBe(payoutId);
+    view = await api.settlementView(owner, bookingId);
+    expect(view.totals).toMatchObject({ refundPaidMinor: 20000, refundPendingMinor: 40000 });
+
+    const restore = { bookingId, confirmed: true, version: view.booking.version, commandId: command(),
+      reason: "Guest resumed original trip", reference: "Customer confirmed and withdrew unpaid refund" };
+    await expect(api.restoreCancelledTrip(sales, restore)).rejects.toThrow("403");
+    const restoreId = await api.restoreCancelledTrip(owner, restore);
+    expect(await api.restoreCancelledTrip(owner, restore)).toBe(restoreId);
+    view = await api.settlementView(owner, bookingId);
+    expect(view.booking).toMatchObject({ totalMinor: 100000, status: "Awaiting advance", operationsReleased: false, requiredAdvanceMinor: 90000 });
+    expect(view.booking.travellers).toMatchObject([{ id: "t1", lead: true, cancelled: false }, { id: "t2", lead: false, cancelled: false }]);
+    expect(view.totals).toMatchObject({ refundPaidMinor: 20000, refundPendingMinor: 0, outstandingMinor: 20000 });
+    expect(view.entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ _id: payoutId, kind: "Refund paid", status: "Posted" }),
+      expect.objectContaining({ kind: "Refund released", targetId, amountMinor: 40000 }),
+    ]));
+    expect(await (await db.collection("arrangements")).findOne({ _id: "service-" + bookingId })).toMatchObject({ confirmationStatus: "Draft" });
+  });
+
+  it("sets up the refund during cancellation and restores after its full payout", async () => {
+    const bookingId = await fixture();
+    const bookings = await db.collection("bookings");
+    await bookings.updateOne({ _id: bookingId }, { $set: { status: "Ready for coordination" } });
+    let view = await api.settlementView(owner, bookingId);
+    const cancellationId = await api.cancelTripAsOwner(owner, { bookingId, confirmed: true, version: view.booking.version, commandId: command(),
+      fee: "300", refundDueMinor: 70000, reason: "Customer cancelled", reference: "Confirmed by email" });
+    const refund = { bookingId, confirmed: true, commandId: command(), kind: "Refund paid", amount: "800", targetId: "cancellation-refund:" + cancellationId,
+      currency: "INR", reference: command(), reason: "Customer refund transferred", occurredAt: stamp };
+    await expect(api.recordOwnerRefund(owner, refund)).rejects.toThrow("exceeds");
+    const payoutId = await api.recordOwnerRefund(owner, { ...refund, amount: "700" });
+    view = await api.settlementView(owner, bookingId);
+    expect(view.booking.status).toBe("Cancelled");
+    expect(view.totals).toMatchObject({ refundPaidMinor: 70000, refundPendingMinor: 0 });
+    await post(bookingId, "Reversal", "700", { targetId: payoutId });
+    view = await api.settlementView(owner, bookingId);
+    expect(view.booking.status).toBe("Cancellation pending refund");
+    expect(view.booking.cancelledAt).toBeUndefined();
+    expect(view.totals).toMatchObject({ refundPaidMinor: 0, refundPendingMinor: 70000 });
+    await api.recordOwnerRefund(owner, { ...refund, amount: "700", commandId: command(), reference: command() });
+    view = await api.settlementView(owner, bookingId);
+    expect(view.booking.status).toBe("Cancelled");
+    await api.restoreCancelledTrip(owner, { bookingId, confirmed: true, version: view.booking.version, commandId: command(),
+      reason: "Customer wants original trip again", reference: "Confirmed by email" });
+    view = await api.settlementView(owner, bookingId);
+    expect(view.booking.status).toBe("Ready for coordination");
+    expect(view.totals).toMatchObject({ outstandingMinor: 70000, refundPaidMinor: 70000, refundPendingMinor: 0 });
+  });
+
+  it("resolves pending receipts before cancelling and closes immediately when no refund is owed", async () => {
+    const bookingId = await fixture();
+    await (await db.collection("bookings")).updateOne({ _id: bookingId }, { $set: { status: "Ready for coordination" } });
+    const payments = await db.collection("payments");
+    await payments.updateOne({ bookingId }, { $set: { status: "Pending verification" } });
+    const id = (await api.submitBookingChange(sales, {
+      bookingId, commandId: command(), kind: "Full cancellation", reason: "Customer cancelled",
+      description: "Cancel the full trip", newTotal: "0", effectiveDate: "2026-01-01",
+      serviceUsage: "No travel used", supplierImpact: "No service fees",
+    }))!;
+    await api.decideBookingChange(owner, { id, version: 1, decision: "Approved", reason: "Cancellation terms checked" });
+    const decision = { id, version: 2, accepted: true, reference: "Confirmed on call", confirmedAt: stamp };
+    await expect(api.confirmBookingChange(sales, decision)).rejects.toThrow("pending customer payments");
+    await payments.updateOne({ bookingId, status: "Pending verification" }, { $set: { status: "Rejected" } });
+    await api.confirmBookingChange(sales, decision);
+    expect((await api.settlementView(owner, bookingId)).booking.status).toBe("Cancelled");
   });
   it("preserves unaffected services and selects another lead after partial traveller cancellation", async () => {
     const b = await fixture();

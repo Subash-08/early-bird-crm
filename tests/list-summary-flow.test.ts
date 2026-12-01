@@ -34,6 +34,15 @@ describe("filtered workspace summary correctness",()=>{
   expect(first.listSummary).toEqual({total:30,toCoordinate:20,coordinating:8,paymentReview:1});
   expect(second.listSummary).toEqual(first.listSummary);
   expect(first.bookings[0].customerName).toBe("Summary Traveller");
+  expect(first.payments).toEqual([]);
+  expect(first.invoices).toEqual([]);
+  const detail = await crm.snapshot(sales, "bookings", { recordId: "booking0" });
+  expect(detail.bookings[0].customerName).toBe("Summary Traveller");
+  expect(detail.payments).toHaveLength(2);
+  const changes = await crm.snapshot(sales, "settlements", { query: "Summary Traveller" });
+  expect(changes.pagination.total).toBe(30);
+  const trips = await crm.snapshot(sales, "operations", { query: "Summary Traveller" });
+  expect(trips.pagination.total).toBe(10);
   expect(first.acceptedBookingCount).toBe(1);
   expect(first.quotes.map(row=>row._id)).toEqual(["accepted"]);
  });

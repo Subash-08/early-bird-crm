@@ -19,7 +19,8 @@ import { enquiryQuoteWorkspace, packageTemplateWorkspace, requestGaps } from "@/
 import type { WorkspaceListQuery } from "@/server/crm";
 import { readUpload, preview, commit } from "@/server/imports";
 import { collection } from "@/server/db";
-import { submitSettlement, decideSettlement, submitBookingChange, decideBookingChange, confirmBookingChange, closeSettlement } from "@/server/settlements";
+import { issueServiceVoucher, saveServiceVoucher } from "@/server/service-vouchers";
+import { submitSettlement, decideSettlement, submitBookingChange, decideBookingChange, confirmBookingChange, closeSettlement, cancelTripAsOwner, recordOwnerRefund, restoreCancelledTrip } from "@/server/settlements";
 import {
   requestQuote,
   saveQuote,
@@ -204,8 +205,13 @@ export async function POST(req: Request) {
     const a = await actor(req.headers);
     let result: unknown;
     switch (body.action) {
+      case "owner-refund": result = await recordOwnerRefund(a, body.data); break;
+      case "owner-cancel-trip": result = await cancelTripAsOwner(a, body.data); break;
+      case "owner-restore-trip": result = await restoreCancelledTrip(a, body.data); break;
       case "settlement-submit": result = await submitSettlement(a, body.data); break;
       case "settlement-decide": result = await decideSettlement(a, body.data); break;
+      case "service-voucher-save": result = await saveServiceVoucher(a, body.data); break;
+      case "service-voucher-issue": result = await issueServiceVoucher(a, body.data); break;
       case "change-submit": result = await submitBookingChange(a, body.data); break;
       case "change-decide": result = await decideBookingChange(a, body.data); break;
       case "change-confirm": result = await confirmBookingChange(a, body.data); break;

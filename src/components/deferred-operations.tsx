@@ -707,7 +707,7 @@ function BookingOperations({ s, booking, busy, run: submit, close }: any) {
       {section === "services" && (
         <><div className="banner action-banner">
           <span>Reuse stays and transport from the accepted package as draft services.</span>
-          <button className="button secondary" disabled={busy || ["Cancelled", "Trip completed"].includes(booking.status)}
+          <button className="button secondary" disabled={busy || ["Cancelled", "Cancellation pending refund", "Trip completed"].includes(booking.status)}
             onClick={() => run("operations-copy-package", { bookingId: booking._id })}>Copy package services</button>
         </div><ArrangementSection
           s={s}
@@ -755,7 +755,7 @@ function BookingOperations({ s, booking, busy, run: submit, close }: any) {
         </div>
         <button
           className="button primary"
-          disabled={busy || ["Trip completed", "Cancelled"].includes(booking.status)}
+          disabled={busy || ["Trip completed", "Cancellation pending refund", "Cancelled"].includes(booking.status)}
           onClick={() =>
             run("trip-complete", {
               bookingId: booking._id,

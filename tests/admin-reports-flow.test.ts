@@ -275,8 +275,12 @@ describe("administration completion and reports", () => {
     await (await db.collection("bookings")).insertMany([
       { ...scope, _id: "overview:booking:old", quoteId: "overview:booked", salesAssigneeId: sales.id, operationsAssigneeIds: [driver.id], operationsReleased: true, status: "Pending confirmation", bookingNumber: "EB-BK-OVERVIEW", payer: { pan: "ABCDE1234F" } },
       { ...scope, _id: "overview:booking:private", bookingNumber: "EB-BK-PRIVATE", quoteId: "another", salesAssigneeId: boss.id, operationsAssigneeIds: [driver.id], operationsReleased: false, status: "Ready for coordination" },
+      { ...scope, _id: "overview:booking:refund", bookingNumber: "EB-BK-REFUND", quoteId: "refund", salesAssigneeId: sales.id,
+        operationsAssigneeIds: [driver.id], operationsReleased: true, customerId: "overview:customer", status: "Cancellation pending refund" },
+      { ...scope, _id: "overview:booking:other-refund", bookingNumber: "EB-BK-OTHER-REFUND", quoteId: "other-refund", salesAssigneeId: boss.id, status: "Cancellation pending refund" },
       { ...scope, _id: "overview:booking:done", bookingNumber: "EB-BK-DONE", quoteId: "done", salesAssigneeId: sales.id, operationsAssigneeIds: [driver.id], operationsReleased: true, status: "Trip completed" },
     ]);
+    await (await db.collection("customers")).insertOne({ ...scope, _id: "overview:customer", name: "Refund customer", phone: "PRIVATE-OVERVIEW-PHONE" });
     await (await db.collection("notifications")).insertMany(Array.from({ length: 7 }, (_, index) => ({
       ...scope, _id: `overview:alert:${index}`, recipient: sales.id, title: "Overview alert", createdAt: now.toISOString(),
     })));
@@ -286,9 +290,11 @@ describe("administration completion and reports", () => {
     expect(overview.upcomingTasks.map(row => row.id)).toEqual(["overview:tomorrow"]);
     expect(overview.alerts).toHaveLength(5);
     expect(overview.crm).toMatchObject({ enquiryCount: 1, quoteCount: 1, quotes: [{ id: "overview:accepted" }] });
-    expect(await workspaceOverview(boss, now)).toMatchObject({ openTaskCount: 10, bookingCount: 2 });
+    expect(overview.refundQueue).toMatchObject({ count: 1, rows: [{ number: "EB-BK-REFUND", customer: "Refund customer" }] });
+    expect(JSON.stringify(overview)).not.toContain("PRIVATE-OVERVIEW-PHONE");
+    expect(await workspaceOverview(boss, now)).toMatchObject({ openTaskCount: 10, bookingCount: 2, refundQueue: { count: 2 } });
     const driverOverview = await workspaceOverview(driver, now);
-    expect(driverOverview).toMatchObject({ crm: null, openTaskCount: 1, bookingCount: 1, unreadCount: 0 });
+    expect(driverOverview).toMatchObject({ crm: null, openTaskCount: 1, bookingCount: 1, unreadCount: 0, refundQueue: null });
     expect(JSON.stringify(driverOverview)).not.toContain("ABCDE1234F");
     const booking = { recordId: "overview:booking:old", page: 50, query: "irrelevant", status: "Cancelled" };
     expect((await crm.snapshot(sales, "bookings", booking)).bookings.map(row => row._id)).toEqual([booking.recordId]);
@@ -303,6 +309,13 @@ describe("administration completion and reports", () => {
     expect(alertDestination("operations", "booking:ops:1:2", booking.recordId)).toEqual(["operations", booking.recordId]);
     expect(alertDestination("sales", "quote-accepted:1", "quote:1")).toEqual(["quotations", "quote:1"]);
     expect(alertDestination("operations", "invoice:issued:1", booking.recordId)).toEqual(["notifications"]);
+    expect(alertDestination("sales", "change-applied:1", booking.recordId)).toEqual(["settlements", booking.recordId]);
+    for (const key of ["owner-refund:1", "cancellation-finalized:1", "cancellation-refund-reopened:1"]) {
+      expect(alertDestination("owner", key, booking.recordId)).toEqual(["settlements", booking.recordId, "refunds"]);
+      expect(alertDestination("operations", key, booking.recordId)).toEqual(["notifications"]);
+    }
+    expect(alertDestination("owner", "finance-review:1", booking.recordId)).toEqual(["settlements", booking.recordId, "transactions"]);
+    expect(alertDestination("sales", "trip-restored:1", booking.recordId)).toEqual(["bookings", booking.recordId]);
   });
 
   it("exports all filtered enquiries with the same India-time and role scope as the list", async () => {
