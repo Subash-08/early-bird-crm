@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { quoteStatusLabel } from "@/lib/quote-status-label";
 import { shortIndiaTime } from "@/lib/workspace-time";
 import { CustomerDocumentNumbers } from "./customer-document-numbers";
+import { InvoicePrintCopies } from "./invoice-print-copies";
 import { ArrowLeft, CalendarDays, CheckSquare, ClipboardCheck, FileSpreadsheet, Mail, MapPin, Phone, ReceiptText, RefreshCw, UserRound } from "lucide-react";
 
 type Row = Record<string, any> & { _id: string };
@@ -117,6 +118,7 @@ export function CustomerDetailPage({ id, embedded = false, back, openBooking }: 
               ? <a href={`/api/documents/finance/${encodeURIComponent(row.documentId)}`} download>{row.invoiceNumber || "Download invoice"}</a>
               : <b>{row.invoiceNumber || "Invoice draft"}</b>}
             <span>{row.status}</span>
+            {data.actor.role === "owner" && row.status === "Issued" && <InvoicePrintCopies invoiceId={row._id} labels={row.copyLabels} />}
             {bookingNumbers.has(row.bookingId) && <small>Booking {bookingNumbers.get(row.bookingId)}</small>}
             {row.documentId
               ? <small>Download PDF</small>

@@ -180,3 +180,16 @@ See docs/workflow-optimization-update.md for the approved cancellation, quotatio
 Workspace AbortError correction uses request identity and ignores stale completions. Final automated suite passed 127 tests. Dedicated native Back warning acceptance still needs follow-up, as documented in workflow-optimization-update.md.
 
 Navigation acceptance follow-up passed in mobile Chromium for enquiry and quotation Back, refund notification links, and the full role smoke. See npm run test:navigation and docs/workflow-optimization-update.md. Physical-device/staging checks remain.
+
+Booking dates now distinguish the selected travel duration from the package duration. The date editor offers an explicit package-length return-date suggestion, counting arrival as Day 1. Existing longer travel windows are preserved until the user saves a correction. Booking secondary text uses darker colours and medium weight.
+
+Sidebar readability update uses 14px bold dark labels, stronger icons, darker group labels and a bordered blue selected item in the active brand stylesheet.
+
+
+Documentation only update
+
+Role based Word user guides now live in docs/user-guides with an application guide, Owner, Sales, optional Operations, common situations, eight workflow charts and a separate verification record. Browser and Markdown copies and a Word-only ZIP are included. Review used current code plus 103 screen records in isolated fictional Owner/Sales/Operations sessions, desktop and phone navigation. Selected workflow regression checks passed 60 tests across 10 suites. No application feature code, live database, seed or deployment was changed. The verification record distinguishes screen/code checks from remaining manual and production verification. It records the matrix expected-adult caption mismatch, duplicate booking back controls, stale coordinator wording, legacy report status choices, deferred Operations capability UI, and the renamed print-copy control not integrated with current scoped customer pages. Do not treat those observations as fixes or a production sign off.
+
+## Production review fixes
+
+See docs/production-fixes-and-manual-checks.md. Fixed expected-traveller fallback and future matrix fixtures, duplicate booking Back link, coordinator help, report display/filter status aliases including pending refunds, misleading optional Operations switches, and Owner print-copy controls in current booking/customer screens. Customer quote-summary queries now project only required fields. Newly issued invoices retain a small issue-time print context. Private API no-store headers and safe infrastructure/duplicate errors were added to affected routes. Production validation now uses the actual Vercel Blob cover storage requirement. No live seed, environment edit or deployment was performed. New helper tests were added but not run; manual/browser/workflow and production verification remain separate from static checks. Earlier guide findings are superseded only for the fixes listed in the new report.

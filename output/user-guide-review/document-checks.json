@@ -1,0 +1,43 @@
+{
+  "documents": [
+    {
+      "file": "01-start-here.docx",
+      "contents_links": 13,
+      "bytes": 1021870
+    },
+    {
+      "file": "02-owner-guide.docx",
+      "contents_links": 46,
+      "bytes": 1104041
+    },
+    {
+      "file": "03-sales-guide.docx",
+      "contents_links": 20,
+      "bytes": 931443
+    },
+    {
+      "file": "04-optional-operations-guide.docx",
+      "contents_links": 7,
+      "bytes": 926726
+    },
+    {
+      "file": "05-common-situations.docx",
+      "contents_links": 36,
+      "bytes": 930415
+    },
+    {
+      "file": "06-workflow-charts.docx",
+      "contents_links": 8,
+      "bytes": 1203232
+    },
+    {
+      "file": "07-verification-record.docx",
+      "contents_links": 13,
+      "bytes": 931595
+    }
+  ],
+  "html_links": "all local targets exist",
+  "contents_links": "all anchors resolve",
+  "tests": "60 passed in 10 suites",
+  "visual_review": "Word exported to PDF and every guide page inspected"
+}

@@ -11,10 +11,10 @@ const jobSecret = process.env.JOB_RUNNER_SECRET || "";
 if (authSecret.length < 32) problems.push("BETTER_AUTH_SECRET must contain at least 32 characters.");
 if (jobSecret.length < 32) problems.push("JOB_RUNNER_SECRET must contain at least 32 characters.");
 if (authSecret && authSecret === jobSecret) problems.push("Authentication and scheduler secrets must be different.");
-if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET)
-  problems.push("Cloudinary credentials are not complete; external asset storage cannot be activated.");
+if (!process.env.BLOB_READ_WRITE_TOKEN?.trim())
+  problems.push("BLOB_READ_WRITE_TOKEN is missing; quotation cover uploads require private Vercel Blob storage in production.");
 if (problems.length) {
   console.error("Production configuration is not ready:");
   for (const problem of problems) console.error(`- ${problem}`);
   process.exitCode = 1;
-} else console.log("Production configuration names and safety rules are valid. Secret values were not printed.");
+} else console.log("Production configuration names and basic safety rules are valid. This does not verify connectivity, backups or deployment readiness. Secret values were not printed.");

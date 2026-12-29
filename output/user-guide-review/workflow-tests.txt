@@ -1,0 +1,34 @@
+
+ RUN  v3.2.7 D:/AI/earlybird-travel-crm
+
+ ✓ tests/quote-flow.test.ts (9 tests) 30597ms
+   ✓ quotation workflow integration > persists request, approval, PDF, sharing and exact-option acceptance  3510ms
+   ✓ quotation workflow integration > seeds one repeat trip, revises the booked package and keeps verified money on the same booking  3947ms
+   ✓ quotation workflow integration > shares a package without dates or prices and requires a priced revision for booking  434ms
+   ✓ quotation workflow integration > refreshes development quotations twice without duplicating a customer, booking, or payment  9509ms
+ ✓ tests/settlement-flow.test.ts (18 tests) 13598ms
+   ✓ Phase 5 live database workflows > keeps long travel windows separate from the agreed itinerary and applies date changes only on acceptance  367ms
+   ✓ Phase 5 live database workflows > handles cancellation, partial refunds, independent recovery, and safe closure  810ms
+   ✓ Phase 5 live database workflows > lets the Owner cancel, record a partial refund and restore travel without removing the payout  350ms
+   ✓ Phase 5 live database workflows > sets up the refund during cancellation and restores after its full payout  354ms
+   ✓ Phase 5 live database workflows > reviews late payments on a cancelled booking without reopening the trip or issuing an invoice  560ms
+ ✓ tests/service-voucher.test.ts (1 test) 15146ms
+   ✓ issues and revises customer vouchers after partial payment while keeping previous copies  10036ms
+ ✓ tests/booking-flow.test.ts (4 tests) 8115ms
+   ✓ Phase 3 booking and verified advance > converts once, blocks partial release, verifies remaining advance and releases one checklist  1800ms
+ ✓ tests/admin-reports-flow.test.ts (11 tests) 6405ms
+   ✓ administration completion and reports > exports all filtered enquiries with the same India-time and role scope as the list  317ms
+   ✓ administration completion and reports > renders an Owner-only invoice-settings sample without issuing or numbering an invoice  1280ms
+ ✓ tests/list-summary-flow.test.ts (5 tests) 5414ms
+   ✓ reconciles report and payment totals by currency without double-counting reserved refunds  643ms
+ ✓ tests/operations-flow.test.ts (1 test) 5447ms
+   ✓ Phase 4 arrangements and trip execution > coordinates confirmations, blocks schedule conflicts, limits drivers and completes safely  737ms
+ ✓ tests/attendance-flow.test.ts (6 tests) 4385ms
+ ✓ tests/access-request-flow.test.ts (3 tests) 4342ms
+ ✓ tests/workspace-access.test.ts (2 tests) 3ms
+
+ Test Files  10 passed (10)
+      Tests  60 passed (60)
+   Start at  17:20:04
+   Duration  104.60s (transform 1.69s, setup 0ms, collect 6.90s, tests 93.45s, environment 3ms, prepare 1.71s)
+

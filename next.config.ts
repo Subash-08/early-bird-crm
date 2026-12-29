@@ -18,7 +18,10 @@ const config: NextConfig = {
   compress: true,
   outputFileTracingIncludes: { "/api/**/*": ["./src/assets/fonts/**/*", "./src/assets/service-voucher-v1.pdf", "./public/earlybird-vacations-logo.png", "./public/earlybird-vacations-mark.png"] },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      { source: "/api/:path*", headers: [{ key: "Cache-Control", value: "private, no-store" }] },
+    ];
   },
 };
 

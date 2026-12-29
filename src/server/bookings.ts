@@ -522,8 +522,9 @@ export async function issueInvoice(a: Actor, input: unknown) {
       throw new Error("Add a valid 15-character seller GSTIN, state and two-digit state code in Invoice template before issuing a GST invoice.");
     const invoiceNumber = await nextInvoiceNumber(a, template, s);
     const snapshot = invoiceSnapshot(booking, invoice, template, totals, invoiceNumber);
+    const printSnapshot = invoicePrintSnapshot(snapshot, booking.agreementSnapshot);
     const documentId = id();
-    const bytes = await buildFinancialPdf(invoicePrintSnapshot(snapshot, booking.agreementSnapshot));
+    const bytes = await buildFinancialPdf(printSnapshot);
     await (
       await collection("financeDocuments")
     ).insertOne(
@@ -552,6 +553,10 @@ export async function issueInvoice(a: Actor, input: unknown) {
           issuedAt: now(),
           issuedById: a.id,
           snapshot,
+          printAgreement: {
+            content: { title: booking.agreementSnapshot?.content?.title || "" },
+            selectedOption: { name: booking.agreementSnapshot?.selectedOption?.name || "" },
+          },
           lines: totals.lines,
           totals,
           totalMinor: totals.grandTotalMinor,

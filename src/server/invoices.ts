@@ -195,7 +195,8 @@ export async function createInvoicePrintCopies(a: Actor, input: unknown) {
   )
     throw new Error("This older invoice can only be printed from its original PDF. Renamed copies are available for invoices issued with the new template.");
   const booking = await (await collection("bookings")).findOne({ _id: invoice.bookingId, org: a.org }, { projection: { agreementSnapshot: 1 } });
-  const bytes = await buildFinancialPdf(invoicePrintSnapshot(invoice.snapshot, booking?.agreementSnapshot, parsed.copyLabels));
+  const printSnapshot = invoicePrintSnapshot(invoice.snapshot, invoice.printAgreement || booking?.agreementSnapshot, parsed.copyLabels);
+  const bytes = await buildFinancialPdf(printSnapshot);
   const documentId = crypto.randomUUID();
   await (
     await collection("financeDocuments")

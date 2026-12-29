@@ -1,3 +1,4 @@
+import { publicErrorMessage } from "@/lib/public-error";
 import { actor } from "@/server/auth";
 import { collection } from "@/server/db";
 export const runtime = "nodejs";
@@ -12,7 +13,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     if (!b || (a.role !== "owner" && b.salesAssigneeId !== a.id)) throw new Error("403: Booking is not assigned to you.");
     return new Response(e.evidenceBytes.buffer, { headers: { "Content-Type": e.evidenceType, "Content-Disposition": `attachment; filename="${String(e.evidenceName).replace(/["\\/\r\n]/g, "-")}"`, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Unable to open evidence.";
-    return Response.json({ error: message }, { status: Number(message.match(/^(401|403|404):/)?.[1] || 400) });
+    const message = publicErrorMessage(e);
+    return Response.json({ error: message }, { status: Number(message.match(/^(401|403|404|503):/)?.[1] || 400) });
   }
 }

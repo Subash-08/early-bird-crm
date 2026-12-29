@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 function failure(error: unknown) {
   const message = publicErrorMessage(error);
-  const status = Number(message.match(/^(401|403|404|409|429):/)?.[1] || 400);
+  const status = Number(message.match(/^(401|403|404|409|429|503):/)?.[1] || 400);
   if (message.includes("E11000")) return Response.json({ error: "This attendance action was already saved. Refresh the page." }, { status: 409 });
   return Response.json({ error: message.replace(/^\d{3}:\s*/, "") }, { status });
 }

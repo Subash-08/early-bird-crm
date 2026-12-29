@@ -8,10 +8,10 @@ button,input,select,textarea{transition:border-color .15s,background-color .15s,
 .agency-brand-full{width:min(220px,100%)}.agency-brand-compact{width:44px;height:44px;padding:4px;border:1px solid var(--line);border-radius:11px;background:#fff}
 .sidebar{background:#fff;border-right:1px solid var(--line);color:var(--ink);padding-top:19px}.sidebar .brand{padding:0 3px 13px;border-bottom:1px solid var(--line);margin:0}
 .sidebar nav{gap:5px;margin-top:12px}.sidebar nav .nav-group+.nav-group{border-color:#e4ebf4;padding-top:9px;margin-top:7px}
-.sidebar .nav-group-title{color:#60708a;font-size:10px;font-weight:750;letter-spacing:.12em}
-.sidebar nav button{min-height:39px;border-radius:9px;font-size:12px;font-weight:650;color:#40516b;gap:10px}.sidebar nav button:hover{background:#f1f7fc;color:var(--blue)}
-.sidebar nav button.active{background:#eaf3ff;color:#173dab;box-shadow:none}.sidebar nav button.active::before{background:var(--brand-cyan);width:3px}
-.sidebar nav button svg{width:18px;height:18px;stroke-width:1.8}.sidebar nav button em{background:#e8f0ff;color:#173dab;font-weight:800}
+.sidebar .nav-group-title{color:#465671;font-size:11px;font-weight:800;letter-spacing:.08em}
+.sidebar nav button{min-height:39px;border-radius:9px;font-size:14px;font-weight:700;color:#263954;gap:10px}.sidebar nav button:hover{background:#edf3fc;color:#123583}
+.sidebar nav button.active{background:#e3edff;color:#10358f;font-weight:800;box-shadow:inset 0 0 0 1px #c5d6f5}.sidebar nav button.active::before{background:var(--brand-cyan);width:3px}
+.sidebar nav button svg{width:19px;height:19px;stroke-width:2.1}.sidebar nav button em{background:#e8f0ff;color:#173dab;font-weight:800}
 .sidebar .agency-chip{background:#f7faff;border-color:var(--line);border-radius:12px;box-shadow:none}.sidebar .agency-role{color:#52637a;font-size:10px}.sidebar .agency-user-copy b{color:var(--ink)}.sidebar-foot{border-color:var(--line)}
 .sidebar .sidebar-signout{background:#fff!important;border-color:var(--line)!important;color:#40516b!important}.sidebar .sidebar-signout:hover{color:var(--blue)!important;background:var(--sky)!important}.sidebar button:focus-visible{outline-color:var(--blue)}
 .topbar{background:rgb(255 255 255 / 96%);border-bottom-color:var(--line);gap:15px}.topbar>div:first-of-type{min-width:0}.topbar h1{font-size:24px;letter-spacing:-.04em}.topbar .eyebrow{color:#52637a;font-weight:650;letter-spacing:.1em;font-size:10px}.top-actions{margin-left:auto}

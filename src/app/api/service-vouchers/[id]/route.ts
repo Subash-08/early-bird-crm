@@ -1,3 +1,4 @@
+import { publicErrorMessage } from "@/lib/public-error";
 import { actor } from "@/server/auth";
 import { serviceVoucherPdf, serviceVoucherWorkspace } from "@/server/service-vouchers";
 
@@ -17,9 +18,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       headers: { ...headers, "Content-Type": "application/pdf", "Content-Disposition": disposition + '; filename="' + filename + '"' },
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Could not load the service voucher.";
+    const message = publicErrorMessage(error);
     return Response.json({ error: message.replace(/^\d{3}:\s*/, "") }, {
-      headers, status: Number(message.match(/^(401|403|404|409):/)?.[1] || 400),
+      headers, status: Number(message.match(/^(401|403|404|409|503):/)?.[1] || 400),
     });
   }
 }

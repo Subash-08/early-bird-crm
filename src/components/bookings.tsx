@@ -8,6 +8,8 @@ import { useRouter } from "next/navigation";
 import { BookingTripActions } from "./booking-trip-actions";
 import { AgreedTripDetails } from "./agreed-trip-details";
 import { InvoiceDocumentEditor } from "./invoice-document-editor";
+import { InvoicePrintCopies } from "./invoice-print-copies";
+import { expectedBookingTravellers } from "@/lib/booking-travellers";
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
@@ -412,6 +414,7 @@ function BookingMoney({ booking, pendingMinor }: { booking: Row; pendingMinor: n
 
 function People({ s, booking, busy, run }: any) {
   const isOperations = s.actor.role === "operations";
+  const expected = expectedBookingTravellers(booking);
   const [identity, setIdentity] = useState<{ payerPan: string; passports: Record<string, string> } | null>(null);
   const [identityError, setIdentityError] = useState("");
   const [identityAttempt, setIdentityAttempt] = useState(0);
@@ -547,9 +550,9 @@ function People({ s, booking, busy, run }: any) {
       />
       <h3 className="span">Travellers</h3>
       <p className="span helper">
-        Expected: {booking.expectedTravellers?.adults || 0} adult(s),{" "}
-        {booking.expectedTravellers?.childrenAges || "no children listed"},{" "}
-        {booking.expectedTravellers?.infants || 0} infant(s). Add only known
+        Expected: {expected.adults} adult(s),{" "}
+        {expected.childrenAges || "no children listed"},{" "}
+        {expected.infants} infant(s). Add only known
         names; do not invent details.
       </p>
       <div className="traveller-list span">
@@ -727,6 +730,7 @@ function InvoiceEditor({ s, booking, invoice, busy, run, openPeople, onDirtyChan
         <FileCheck2 /><div><b>{invoice.invoiceNumber}</b><p>Issued invoice</p></div>
         {invoice.documentId && <a className="button secondary" href={`/api/documents/finance/${encodeURIComponent(invoice.documentId)}`} download><Download /> Download invoice</a>}
       </div>
+      {s.actor.role === "owner" && <InvoicePrintCopies invoiceId={invoice._id} labels={invoice.copyLabels} />}
       {canVoid ? <details className="payment-reverse booking-invoice-correction">
         <summary>Void and create a correction draft</summary>
         <div className="inline-action">

@@ -37,7 +37,7 @@ export function Operations({s,q,reload,fail,recordId=""}:any){
  </section>;
  return <>
   <section className="operations-hero"><div><p className="eyebrow">{isOperations?"My trips":"Trip coordination"}</p><h2>{isOperations?"Your assigned trips":"Accepted trips and their plan"}</h2><p>{isOperations?"View the travel plan shared with you.":"The Owner or Sales lead coordinates each trip using the accepted quotation."}</p></div><Route aria-hidden="true"/></section>
-  {!isOperations&&<p className="form-help">Start here: Bookings → open a booking → Trip → choose coordinator → Start coordination.</p>}
+  {!isOperations&&<p className="form-help">Start here: Bookings → open a booking → Trip → choose coordinator → Assign coordinator and start.</p>}
   <section className="panel booking-list">{bookings.map((row:any)=><Link className="booking-card" href={`/operations/${encodeURIComponent(row._id)}`} prefetch={false} key={row._id}><span className="booking-icon"><Route/></span><div><b><RecordTitle reference={row.bookingNumber} name={tripCustomer(row)} /></b><small>{row.destination} · {row.serviceStart||"Dates to confirm"}</small></div><span className="badge">{bookingStatusLabel(row.status)}</span><ArrowRight/></Link>)}
    {!bookings.length&&<div className="booking-empty"><Route/><b>{isOperations?"No trips assigned":"No trips started yet"}</b><p>{isOperations?"The Owner will assign a trip when needed.":"Open an accepted booking and choose its coordinator."}</p></div>}
   </section>

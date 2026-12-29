@@ -77,7 +77,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 function failure(e: unknown) {
   const message = publicErrorMessage(e);
-  const status = Number(message.match(/^(401|403|404|409|429):/)?.[1] || 400);
+  const status = Number(message.match(/^(401|403|404|409|429|503):/)?.[1] || 400);
   if (message.includes("E11000"))
     return Response.json(
       { error: "Duplicate record. Refresh and review existing data." },

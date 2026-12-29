@@ -3,13 +3,14 @@ import { reportData } from "@/server/reports";
 import { customerRegister, exportCustomerRegister } from "@/server/customer-register";
 import { indiaInput } from "@/lib/workspace-time";
 import { Readable } from "node:stream";
+import { publicErrorMessage } from "@/lib/public-error";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const failure = (error: unknown) => {
-  const message = error instanceof Error ? error.message : "Report failed";
-  const status = Number(message.match(/^(401|403|404|429):/)?.[1] || 400);
+  const message = publicErrorMessage(error);
+  const status = Number(message.match(/^(401|403|404|429|503):/)?.[1] || 400);
   return Response.json({ error: message }, { status });
 };
 

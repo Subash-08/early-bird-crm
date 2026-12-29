@@ -4,7 +4,7 @@ import { PassThrough, Readable } from "node:stream";
 import type { Document } from "mongodb";
 import { z } from "zod";
 import type { Actor } from "@/lib/domain";
-import { registerSources, registerStages, registerStatuses } from "@/lib/customer-register";
+import { registerSources, registerStages, registerStatusLabel, registerStatusValues } from "@/lib/customer-register";
 import { indiaInput } from "@/lib/workspace-time";
 import { displayedNextAction } from "@/lib/booking-next-action";
 import { collection } from "./db";
@@ -83,6 +83,7 @@ function outputRow(record: Document): Record<string, string | number | undefined
     ...record, ...record.customerRecord,
     customer: record.customerRecord?.name || "Customer unavailable",
     stage: record.stage === "Won" ? "Accepted" : record.stage,
+    status: registerStatusLabel(record.status || "No quote or booking"),
     lead: record.leadRecord?.name || "",
     createdAt: time(record.createdAt), updatedAt: time(record.updatedAt),
     firstContactAt: time(record.firstContactCompletedAt), nextFollowUp: time(record.nextFollowUp),
@@ -90,8 +91,8 @@ function outputRow(record: Document): Record<string, string | number | undefined
     lastActivityAt: time(record.activityRecord?.createdAt),
     quoteNumber, packageRef: packageReference(quoteNumber), quoteVersion: record.booking?.quoteVersion ?? record.quote?.quoteVersion,
     remarks: record.notes, enquiryDate: record.enquiryId ? time(record.createdAt) : "",
-    travelDates: [record.departure, record.returnDate].filter(Boolean).join(" to ") || record.travelPreference || record.dateMode, quoteTitle: record.quote?.content?.title, quoteStatus: record.quote?.status,
-    bookingNumber: booking?.bookingNumber, bookingStatus: booking?.status,
+    travelDates: [record.departure, record.returnDate].filter(Boolean).join(" to ") || record.travelPreference || record.dateMode, quoteTitle: record.quote?.content?.title, quoteStatus: record.quote?.status ? registerStatusLabel(record.quote.status) : undefined,
+    bookingNumber: booking?.bookingNumber, bookingStatus: booking?.status ? registerStatusLabel(booking.status) : undefined,
     financeBookingId: record.financeBookingId,
     invoiceNumber: finance ? invoice?.invoiceNumber : undefined,
     invoiceStatus: finance ? (invoice?.status || booking?.invoiceStatus) : undefined,
@@ -116,7 +117,7 @@ function pipeline(actor: Actor, input: unknown, all: boolean) {
   if (actor.role === "operations") throw new Error("403: Customer reports are available to the Owner and Sales.");
   const f = filtersSchema.parse(all ? {} : input);
   if (f.from && f.to && f.from > f.to) throw new Error("Start date must be on or before the end date.");
-  if ((f.stage && !registerStages.includes(f.stage)) || (f.status && !registerStatuses.includes(f.status)) ||
+  if ((f.stage && !registerStages.includes(f.stage)) || (f.status && !registerStatusValues(f.status).length) ||
     (f.source && !registerSources.includes(f.source))) throw new Error("Choose a valid report filter.");
   if (actor.role === "sales" && f.staffId) throw new Error("403: Only the Owner can filter by staff.");
   const org = actor.org;
@@ -167,7 +168,7 @@ function pipeline(actor: Actor, input: unknown, all: boolean) {
       { "booking.bookingNumber": regex }, { "quote.quoteNumber": regex }] } });
   }
   stages.push({ $set: { status: { $ifNull: ["$booking.status", "$quote.status", "No quote or booking"] } } });
-  if (f.status) stages.push({ $match: { status: f.status } });
+  if (f.status) stages.push({ $match: { status: { $in: registerStatusValues(f.status) } } });
   return {
     stages, page: f.page,
     rowStages: [

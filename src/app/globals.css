@@ -4356,3 +4356,15 @@ dialog.ops-drawer::backdrop {
 }
 .booking-card > div, .settlement-booking > div, .quote-row > span { min-width: 0; }
 .eyebrow .record-title-name { text-transform: none; letter-spacing: normal; }
+
+/* Keep secondary booking details readable on phone and desktop. */
+.booking-record-page { --muted: #45536b; }
+.booking-record-page :is(.form-help, .booking-document-row small, .booking-empty, .booking-route span, .money-grid span) {
+  color: #45536b;
+  font-weight: 500;
+}
+.booking-record-page .booking-tabs button { color: #34445f; }
+.booking-record-page .booking-tabs button.active { color: var(--navy); }
+.booking-duration { color: #263955; font-weight: 550; }
+.booking-date-note { line-height: 1.65; }
+.trip-date-fields > .form-help { flex-basis: 100%; margin: 0; }

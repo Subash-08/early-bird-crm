@@ -203,12 +203,15 @@ export async function customerDetail(a: Actor, customerId: string) {
     $or: [{ assigneeId: a.id }, { enquiryId: { $in: enquiries.map((enquiry) => enquiry._id) } }],
   };
   const [quotes, invoices] = await Promise.all([
-    (await collection("quotes")).find({ org: a.org, customerId, ...quoteScope })
+    (await collection("quotes")).find({ org: a.org, customerId, ...quoteScope }, {
+      projection: { quoteNumber: 1, quoteVersion: 1, status: 1, enquiryId: 1, updatedAt: 1,
+        "content.title": 1, "snapshot.content.title": 1 },
+    })
       .sort({ updatedAt: -1 }).limit(50).toArray(),
     bookingIds.length
       ? (await collection("invoices")).find(
           { org: a.org, bookingId: { $in: bookingIds } },
-          { projection: { invoiceNumber: 1, status: 1, documentId: 1, bookingId: 1 } },
+          { projection: { invoiceNumber: 1, status: 1, documentId: 1, bookingId: 1, copyLabels: 1 } },
         ).sort({ createdAt: -1 }).limit(100).toArray()
       : [],
   ]);
@@ -349,7 +352,7 @@ export async function snapshot(
     ...bookingAccess,
     ...(recordId ? { _id: recordId } : {}),
     ...(scope === "operations" ? { operationsReleased: true } : {}),
-    ...(bookingIsPrimary && status ? { status: status === "Pending confirmation" ? { $in: ["Pending confirmation", "Operations released"] } : status } : {}),
+    ...(bookingIsPrimary && status ? { status: ["Pending confirmation", "Coordination started", "Operations released"].includes(status) ? { $in: ["Pending confirmation", "Operations released", "Coordination started"] } : status } : {}),
     ...(bookingIsPrimary && assigneeId && a.role === "owner"
       ? { $or: [{ salesAssigneeId: assigneeId }, { operationsAssigneeIds: assigneeId }] }
       : {}),

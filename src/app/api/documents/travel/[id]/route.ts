@@ -1,3 +1,4 @@
+import { publicErrorMessage } from "@/lib/public-error";
 import { actor } from "@/server/auth";
 import { collection } from "@/server/db";
 
@@ -36,8 +37,8 @@ export async function GET(
       },
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Request failed";
-    const status = Number(message.match(/^(401|403|404):/)?.[1] || 400);
+    const message = publicErrorMessage(error);
+    const status = Number(message.match(/^(401|403|404|503):/)?.[1] || 400);
     return Response.json({ error: message }, { status });
   }
 }

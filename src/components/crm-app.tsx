@@ -535,7 +535,7 @@ export function CrmApp({ initialView = "dashboard", customerId = "" }: { initial
               and filters to narrow the list.
             </div>
           )}
-          {recordId && <button type="button" className="button secondary workspace-record-back" onClick={() => view === "settlements" ? openView("bookings", recordId) : openView(view)}><ChevronLeft /> Back to {view === "operations" ? (role === "operations" ? "my trips" : "trip coordination") : view === "settlements" ? "booking" : view}</button>}
+          {recordId && (view !== "bookings" || recordMissing) && <button type="button" className="button secondary workspace-record-back" onClick={() => view === "settlements" ? openView("bookings", recordId) : openView(view)}><ChevronLeft /> Back to {view === "operations" ? (role === "operations" ? "my trips" : "trip coordination") : view === "settlements" ? "booking" : view}</button>}
           {recordMissing && <section className="panel workspace-record-empty">
             <h2>{view === "tasks" ? "Task" : view === "operations" ? "Trip" : "Booking"} unavailable</h2>
             <p>This record may have moved, been removed, or been reassigned.</p>
@@ -2091,33 +2091,7 @@ function Staff({
                   />
                 )}{" "}
                 {data.role === "operations" && (
-                  <fieldset className="capability-box span">
-                    <legend>Optional Operations permissions</legend>
-                    {[
-                      ["trip-notes", "Edit trip notes"],
-                      ["trip-times", "Update trip timings"],
-                      ["expense-evidence", "Attach expense evidence"],
-                      ["logistics-request", "Submit logistics requests"],
-                    ].map(([capability, label]) => (
-                      <label className="check" key={capability}>
-                        <input
-                          type="checkbox"
-                          checked={data.capabilities.includes(capability)}
-                          onChange={(event) =>
-                            setData({
-                              ...data,
-                              capabilities: event.target.checked
-                                ? [...data.capabilities, capability]
-                                : data.capabilities.filter(
-                                    (item: string) => item !== capability,
-                                  ),
-                            })
-                          }
-                        />
-                        <span><b>{label}</b></span>
-                      </label>
-                    ))}
-                  </fieldset>
+                  <p className="info-note span">Operations can view assigned trips and manage their own tasks and attendance. Detailed trip editing is not available in the current trip screen.</p>
                 )}
                 {edit?.role === "owner" && edit._id !== s.actor.id && (
                   <div className="banner span">

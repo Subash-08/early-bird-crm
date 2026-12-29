@@ -24,11 +24,18 @@ export function BookingTripActions({ booking, actor, busy, run, pendingMinor = 0
   const dateChangeUrl = "/settlements/" + encodeURIComponent(booking._id) + "?change=dates";
   const packageContent = booking.agreementSnapshot?.content || booking.tripPlan;
   const packageDays = packageContent?.tripDays || packageContent?.itinerary?.length;
-  const travelDays = start && end && end >= start ? (Date.parse(end) - Date.parse(start)) / 86_400_000 + 1 : 0;
+  const shownStart = editing ? start : booking.serviceStart;
+  const shownEnd = editing ? end : booking.serviceEnd;
+  const travelDays = shownStart && shownEnd && shownEnd >= shownStart ? (Date.parse(shownEnd) - Date.parse(shownStart)) / 86_400_000 + 1 : 0;
+  const packageEnd = start && Number.isInteger(packageDays) && packageDays > 0
+    ? new Date(Date.parse(start) + (packageDays - 1) * 86_400_000).toISOString().slice(0, 10) : "";
   return <section className="booking-trip-actions" id="booking-dates">
     <h3>Travel dates</h3>
     <p>{hasDates ? travelDateRange(booking.serviceStart, booking.serviceEnd) : "Add the dates here when the customer confirms them. Quotation dates can stay undecided."}</p>
-    {Boolean(packageDays && travelDays > packageDays) && <p className="form-help">These travel dates span {travelDays} days. The agreed itinerary covers {packageDays}. If the agency will arrange additional days, revise the quotation.</p>}
+    {packageDays > 0 && <p className="booking-duration"><strong>Package plan · {packageDays} days</strong>{travelDays > 0 && <> · Selected travel dates · {travelDays} days</>}</p>}
+    {Boolean(packageDays && travelDays !== packageDays && travelDays > 0) && <p className="form-help booking-date-note">
+      Your package has {packageDays} days of planned services. Check the return date if you intended to book only those days. Use Update confirmed dates to correct it. Keep a longer travel window only when the customer is travelling separately on the extra days.
+    </p>}
     {!terminal && (hasDates && !directUpdate
       ? <Link className="button secondary" href={dateChangeUrl}>Request a date change</Link>
       : <button type="button" className="button secondary" disabled={busy} aria-expanded={editing} onClick={() => {
@@ -48,7 +55,10 @@ export function BookingTripActions({ booking, actor, busy, run, pendingMinor = 0
       if (saved) setEditing(false);
     }}>
       <label>Departure date<input type="date" required value={start} onChange={e => setStart(e.target.value)}/></label>
+      {packageEnd && <button type="button" className="button secondary" disabled={busy || end === packageEnd}
+        onClick={() => setEnd(packageEnd)}>Use {packageDays}-day package dates</button>}
       <label>Return date<input type="date" required min={start || undefined} value={end} onChange={e => setEnd(e.target.value)}/></label>
+      {packageEnd && <p className="form-help">A {packageDays}-day package starting {travelDateRange(start, start)} ends {travelDateRange(packageEnd, packageEnd)}. Count arrival day as Day 1.</p>}
       {directUpdate && <>
         <label>Reason for date change<input required minLength={3} maxLength={1000} value={dateReason} onChange={e => setDateReason(e.target.value)}/></label>
         <label>Customer confirmation reference<input required minLength={3} maxLength={500} value={dateReference} onChange={e => setDateReference(e.target.value)} placeholder="e.g. Customer confirmed by phone"/></label>
