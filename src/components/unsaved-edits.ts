@@ -29,8 +29,8 @@ export function useUnsavedEdits(dirty: boolean) {
     function click(event: MouseEvent) {
       const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
       if (!(link instanceof HTMLAnchorElement) || event.defaultPrevented || event.button !== 0 ||
-          event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.download ||
-          (link.target && link.target !== "_self")) return;
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.download ||
+        (link.target && link.target !== "_self")) return;
       const target = new URL(link.href);
       // Full-page exits use the browser's own unload prompt.
       if (target.origin !== location.origin || target.pathname.startsWith("/api/")) return;
@@ -70,3 +70,5 @@ export function useUnsavedEdits(dirty: boolean) {
     };
   }, [dirty, id]);
 }
+
+
